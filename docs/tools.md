@@ -26,6 +26,9 @@ line per node.
 | `phone_notifications` | Notifications captured in real time, screen on or off; replyable ones carry a `reply_key` |
 | `phone_reply_notification` | Answer through a notification's inline reply without opening the app; `operation_id`, `allow_duplicate` |
 | `phone_read_list` | Collect the rows of a scrolling list in one call: read, scroll, merge, repeat. See [Reading a list](#reading-a-list) |
+| `phone_get_pixels` | Sample RGB colors without a screenshot: `points` (up to 64) or a `region` grid with `step` / `max_samples` / `unique`. With `window`, coordinates are window-relative. See [Split screen and windows](#split-screen-and-windows) |
+| `phone_ocr` | On-device lightweight Latin/digit OCR (no network, no Hangul) of a `window` or `region`: returns `text`, `lines[]` with screen bounds and confidence |
+| `phone_lock` | Session lock on the screen or one `window`: `{"action":"acquire","window":...,"label":...,"ttl_ms":...}`, `"release"`, `"status"`. Blocks other clients' tools for that scope while held |
 | `phone_update` | Update the DroidPod app itself to its latest release. Takes no arguments. See [updating DroidPod](#updating-droidpod) |
 | `phone_script` | Run a short synchronous JavaScript on the phone in one call. See [Scripts](#scripts) |
 | `phone_run_script` | Run a saved script by `name`, with `args` |
@@ -97,6 +100,37 @@ also takes down the control indicator and lets the display sleep again. It answe
 `released: false` with a `reason`: `not_held` (nothing to give up) or `in_flight` (another call of the same
 client is still running, or an input on the phone, which goes on when its client hangs up). If the phone does
 not answer, the call fails and the screen is free when the 30 seconds are over.
+
+## Split screen and windows
+
+Use `window` to work on one window when several apps share the screen (for example two apps on a
+Galaxy Z Fold6 in split view). It accepts a window id, a slot (`left`, `right`, `top`, `bottom`,
+`full`, `floating`), a package name, or `{id, slot, package}`. It is accepted by `phone_get_tree`,
+`phone_screenshot`, `phone_wait`, `phone_click`, `phone_scroll`, `phone_drag`, `phone_pinch`,
+`phone_get_pixels`, `phone_ocr`, `phone_script` and `phone_run_script`.
+
+- The tree, screenshot crop, pixel sampling and OCR cover only that window. Coordinates are
+  window-relative unless `coord_space` is `"screen"` or `"screenshot"`; a point or region outside the
+  window answers `out_of_bounds`.
+- Every window keeps its own tree generation, so node IDs from one window stay valid while another
+  window is read or used. Two clients in different windows hold separate input leases and act at the
+  same time; Android itself cannot run two gestures at once, so the phone queues gestures in order and
+  answers `busy` if a gesture cannot start within about 2.5 s. Inputs in the same scope still answer
+  `busy` at once.
+- `phone_status.locks` (and `phone_lock` `status`) lists active leases and session locks with their
+  `scope` (`screen` or `window ...`), `owner`, `mine`, `in_flight`, `expires_in_ms` and `label`.
+- `phone_get_pixels` returns `{"mode":"points","colors":[{"x","y","hex","r","g","b","a",...}]}`
+  or a grid `{"mode":"grid","region":[l,t,r,b],"step","cols","rows","samples":["#RRGGBB",...]}`
+  (with `unique:true`, `colors:[{hex,count}]`). `phone_ocr` returns
+  `{"engine":"lightweight_latin_v1","languages":["latin"],"text","lines":[{"text","bounds","confidence"}],"confidence","region"}`.
+  OCR regions are limited to 2,500,000 pixels (a split-screen half of a Fold6 at 928×2160 fits; a full
+  unfolded screen needs a smaller `region`).
+  Protected apps and the Sensitive App Guard block both just as they block screenshots. A thin system
+  accessory bar (such as Samsung Wallet's home-screen quick launch bar) is ignored by the guard.
+- `phone_lock` `acquire` reserves the whole screen (no `window`) or one window for the calling client
+  until `release`, `ttl_ms` (1000–600000, default 120000) expiry, or the client is revoked. The same
+  client renews its own lock. Other clients' screen tools in a conflicting scope answer `busy`; a
+  whole-screen lease conflicts with any window and vice versa.
 
 ## The screen tree
 
@@ -322,6 +356,9 @@ return {total: total, count: items.length};
 | `wait(text or selector, opts)` | `phone_wait`; `wait("Done")` is `wait({text: "Done"})`, an object may hold selector keys, and `opts` adds `timeout_ms` / `settle`. Defaults to `return_tree: false` (unlike `phone_wait`'s `true`) and throws `wait_timeout` when the condition did not hold |
 | `globalAction(name, opts)`, `openApp(app, opts)`, `openUrl(url, opts)`, `apps(query)` | As the tools of the same name (`opts` accepts e.g. `{return_tree: false, settle: "fast"}`) |
 | `notifications(opts)`, `replyNotification(opts)`, `readList(opts)` | As the tools of the same name |
+| `exists(sel, opts)`, `waitGone(sel, opts)` | Boolean `find` (`max:1`) and wait for a match to disappear (`gone:true`); `waitGone` throws `wait_timeout` |
+| `pixel(x, y, opts)`, `pixels(opts)`, `matchPixel(x, y, color, opts)`, `waitPixel(x, y, color, opts)` | `phone_get_pixels` helpers for canvases/games: one color object, points/region grid, tolerance compare (default 16), and polling wait (`present:false` waits until it stops matching) |
+| `ocr(opts)`, `dismissAd(opts)` | `phone_ocr`; and an ad-close helper that clicks a close/skip candidate (`x`, `×`, `Close`, `Skip`, `닫기`, `건너뛰기`, close ids) or the window's top-right corner (`{dismissed, method, attempts}`) |
 | `sleep(ms)` | At most 5000 ms at a time |
 | `log(...)`, `console.log(...)`, `output(key, value)` | Collected into `logs` (200 lines) and `outputs` (100 keys) |
 | `args` | The call's `args`, frozen |
@@ -342,7 +379,8 @@ return {total: total, count: items.length};
   time limit has none.
 - **Scope and the screen.** With `phone:read` only, input functions fail with `insufficient_scope` and
   nothing reaches the phone. A running script holds the screen lease, so no other client's input lands in
-  the middle of it.
+  the middle of it. Pass `window` to `phone_script` / `phone_run_script` to hold only that window's lease;
+  it also becomes the default `window` of every step that accepts one (a step's own `window` overrides it).
 - **Saved scripts.** `phone_scripts` saves a script under a name (`^[a-z0-9][a-z0-9_-]{0,63}$`, up to
   32 KiB of code, 100 scripts) and `phone_run_script` runs it with `args`. A saved script runs only while it
   is enabled, and only once the owner approved it (unless the policy is `full`).

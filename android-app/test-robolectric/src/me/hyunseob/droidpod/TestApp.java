@@ -94,7 +94,8 @@ final class TestApp {
         ReflectionHelpers.setStaticField(BridgeService.class, "lastAlertKey", "");
         ReflectionHelpers.setStaticField(BridgeService.class, "instance", null);
         ReflectionHelpers.setStaticField(ControlClient.class, "webhookLastAt", -1L);
-        ReflectionHelpers.setStaticField(RpcDispatcher.class, "busyWith", "");
+        InputLocks locks = ReflectionHelpers.getStaticField(RpcDispatcher.class, "inputLocks");
+        locks.clear();
         ReflectionHelpers.setStaticField(Prefs.class, "pairingCodePattern", null);
         ReflectionHelpers.setStaticField(Prefs.class, "webhookRedactions", new String[0]);
         ReflectionHelpers.<java.util.Map<?, ?>>getStaticField(NotificationBridgeService.class, "shownByKey").clear();

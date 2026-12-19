@@ -120,7 +120,7 @@ const (
 var activityCodes = func() map[string]bool {
 	m := map[string]bool{}
 	for _, c := range []string{
-		"accessibility_disabled", "action_timeout", "ambiguous_app", "ambiguous_selector", "app_not_found",
+		"accessibility_disabled", "action_timeout", "ambiguous_app", "ambiguous_selector", "ambiguous_window", "app_not_found",
 		"append_unsupported", "approval_denied", "approval_pending", "bad_request", "blocked_app",
 		"blocked_notification", "blocked_scheme", "bridge_bad_response", "bridge_error", "bridge_interrupted",
 		"bridge_timeout", "bridge_unreachable", "bridge_unverified", "busy", "clipboard_protected", "clipboard_unavailable",
@@ -133,12 +133,12 @@ var activityCodes = func() map[string]bool {
 		"no_scroll_area", "node_disabled", "not_editable", "not_replyable", "not_scrollable", "not_visible",
 		"notification_changed", "notification_gone", "notification_listener_disabled",
 		"notification_listener_unbound", "obscured",
-		"operation_id_conflict", "out_of_bounds", "paused", "protected_ui", "reached_end", "request_cancelled", "revoked",
+		"operation_id_conflict", "out_of_bounds", "paused", "protected_ui", "reached_end", "region_too_large", "request_cancelled", "revoked",
 		"screen_off", "screenshot_consent", "screenshot_failed", "screenshot_timeout", "script_changed", "script_delete_failed",
 		"script_disabled", "script_not_approved", "script_not_found", "script_policy_blocked",
 		"script_save_failed", "set_text_failed", "stale_node", "stale_screenshot", "unknown_action", "unknown_selection", "unknown_tool",
 		"unsupported", "update_agents_off", "update_cancelled", "update_check_failed", "update_not_official",
-		"update_permission_missing", "update_running", "wait_timeout", "wake_failed", activityOtherCode,
+		"update_permission_missing", "update_running", "wait_timeout", "wake_failed", "window_not_found", activityOtherCode,
 	} {
 		m[c] = true
 	}

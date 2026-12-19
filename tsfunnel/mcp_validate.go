@@ -18,16 +18,16 @@ var (
 	actionAllowedKeys = map[string]map[string]bool{
 		"status":             keySet(),
 		"update":             keySet(),
-		"get_tree":           keySet("format", "only_interactive", "max_nodes", "settle"),
-		"screenshot":         keySet("max_width", "quality", "grid", "grid_step", "center_x", "center_y", "zoom", "coord_space", "screenshot_id", "crop"),
-		"click":              keySet("node_id", "text", "desc", "hint", "text_regex", "res_id", "class", "within", "index", "x", "y", "coord_space", "screenshot_id", "long_click", "double_click", "return_screenshot", "return_tree", "settle"),
+		"get_tree":           keySet("format", "only_interactive", "max_nodes", "settle", "window"),
+		"screenshot":         keySet("max_width", "quality", "grid", "grid_step", "center_x", "center_y", "zoom", "coord_space", "screenshot_id", "crop", "window"),
+		"click":              keySet("node_id", "text", "desc", "hint", "text_regex", "res_id", "class", "within", "index", "x", "y", "coord_space", "screenshot_id", "long_click", "double_click", "return_screenshot", "return_tree", "settle", "window"),
 		"clipboard":          keySet("action", "text"),
 		"type":               keySet("text", "node_id", "target", "append", "ime_fallback", "submit", "return_tree", "settle"),
-		"scroll":             keySet("direction", "node_id", "until_text", "exact", "max_scrolls", "x1", "y1", "x2", "y2", "duration_ms", "coord_space", "screenshot_id", "return_tree", "settle"),
-		"drag":               keySet("from_node_id", "from", "x1", "y1", "to_node_id", "to", "x2", "y2", "coord_space", "screenshot_id", "hold_ms", "duration_ms", "return_screenshot", "return_tree", "settle"),
-		"pinch":              keySet("scale", "node_id", "center_x", "center_y", "coord_space", "screenshot_id", "duration_ms", "return_screenshot", "return_tree", "settle"),
+		"scroll":             keySet("direction", "node_id", "until_text", "exact", "max_scrolls", "x1", "y1", "x2", "y2", "duration_ms", "coord_space", "screenshot_id", "return_tree", "settle", "window"),
+		"drag":               keySet("from_node_id", "from", "x1", "y1", "to_node_id", "to", "x2", "y2", "coord_space", "screenshot_id", "hold_ms", "duration_ms", "return_screenshot", "return_tree", "settle", "window"),
+		"pinch":              keySet("scale", "node_id", "center_x", "center_y", "coord_space", "screenshot_id", "duration_ms", "return_screenshot", "return_tree", "settle", "window"),
 		"key":                keySet("key", "repeat", "return_tree", "settle"),
-		"wait":               keySet("text", "text_gone", "exact", "package", "desc", "hint", "text_regex", "res_id", "class", "within", "timeout_ms", "return_tree", "settle"),
+		"wait":               keySet("text", "text_gone", "gone", "exact", "package", "desc", "hint", "text_regex", "res_id", "class", "within", "timeout_ms", "return_tree", "settle", "window"),
 		"global_action":      keySet("action", "return_tree", "settle"),
 		"list_apps":          keySet("query"),
 		"open_app":           keySet("app", "timeout_ms", "return_tree", "settle"),
@@ -36,16 +36,21 @@ var (
 		"get_notifications":  keySet("package_filter", "limit", "only_replyable"),
 		"reply_notification": keySet("reply_key", "message", "operation_id", "allow_duplicate"),
 		"read_list":          keySet("direction", "max_scrolls", "max_items", "within", "item_res_id", "stop_on_text", "exact", "stop_regex", "group_selector", "return_tree", "settle"),
-		"find":               keySet("text", "desc", "hint", "text_regex", "res_id", "class", "within", "index", "max", "settle"),
+		"find":               keySet("text", "desc", "hint", "text_regex", "res_id", "class", "within", "index", "max", "settle", "window"),
+		"get_pixels":         keySet("window", "coord_space", "points", "region", "step", "max_samples", "unique"),
+		"ocr":                keySet("window", "coord_space", "region"),
 	}
 
 	localToolAllowedKeys = map[string]map[string]bool{
-		"phone_script":     keySet("code", "args", "timeout_ms", "approval_id"),
-		"phone_run_script": keySet("name", "args", "timeout_ms", "approval_id"),
+		"phone_script":     keySet("code", "args", "timeout_ms", "approval_id", "window"),
+		"phone_run_script": keySet("name", "args", "timeout_ms", "approval_id", "window"),
 		"phone_scripts":    keySet("action", "name", "description", "code", "approval_id"),
+		"phone_lock":       keySet("action", "window", "label", "ttl_ms"),
 	}
 
 	screenshotCropKeys = keySet("x", "y", "width", "height", "coord_space", "screenshot_id")
+	windowKeys         = keySet("id", "slot", "package")
+	windowSlots        = []string{"full", "left", "right", "top", "bottom", "floating"}
 )
 
 func keySet(names ...string) map[string]bool {
@@ -275,6 +280,98 @@ func checkSelectorFields(ctx string, m map[string]any, allowIndex bool) (hasKey,
 	return hasKey, hasMod, ""
 }
 
+func isWindowSlot(s string) bool {
+	for _, slot := range windowSlots {
+		if slot == s {
+			return true
+		}
+	}
+	return false
+}
+
+// checkWindowRef validates a window argument: an id, a slot or package name,
+// or an object with id, slot and/or package.
+func checkWindowRef(ctx string, m map[string]any) string {
+	if hasExplicitNull(m, "window") {
+		return "window must be an id, a slot, a package name, or an object with id, slot or package."
+	}
+	if !nonNil(m, "window") {
+		return ""
+	}
+	v := m["window"]
+	switch x := v.(type) {
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return "window is blank."
+		}
+		if isWindowSlot(s) {
+			return ""
+		}
+		if strings.ContainsAny(s, " \t\n\r") || !strings.Contains(s, ".") {
+			return "window string must be a slot (full, left, right, top, bottom, floating) or a package name."
+		}
+		return ""
+	case map[string]any:
+		if msg := rejectUnknownKeys(ctx+".window", x, windowKeys, nil); msg != "" {
+			return msg
+		}
+		hasAny := false
+		if nonNil(x, "id") {
+			id, _, msg := checkInt(x, "id")
+			if msg != "" {
+				return "window." + msg
+			}
+			if id < 0 {
+				return "window.id must be 0 or more."
+			}
+			hasAny = true
+		}
+		if hasExplicitNull(x, "id") {
+			return "window.id must be an integer."
+		}
+		if nonNil(x, "slot") {
+			s, _, msg := checkString(x, "slot")
+			if msg != "" {
+				return "window." + msg
+			}
+			if !isWindowSlot(s) {
+				return "window.slot must be one of full, left, right, top, bottom, floating."
+			}
+			hasAny = true
+		}
+		if hasExplicitNull(x, "slot") {
+			return "window.slot must be a string."
+		}
+		if nonNil(x, "package") {
+			s, _, msg := checkString(x, "package")
+			if msg != "" {
+				return "window." + msg
+			}
+			if strings.TrimSpace(s) == "" || strings.ContainsAny(s, " \t\n\r") {
+				return "window.package must be a package name."
+			}
+			hasAny = true
+		}
+		if hasExplicitNull(x, "package") {
+			return "window.package must be a string."
+		}
+		if !hasAny {
+			return "window needs id, slot or package."
+		}
+		return ""
+	default:
+		if _, ok := asInt64(v); ok {
+			id, _, _ := checkInt(m, "window")
+			if id < 0 {
+				return "window id must be 0 or more."
+			}
+			return ""
+		}
+		return "window must be an id, a slot, a package name, or an object with id, slot or package."
+	}
+}
+
 func validateToolArgs(toolName string, args map[string]any) *phoneError {
 	spec, ok := toolActions[toolName]
 	if !ok {
@@ -313,6 +410,9 @@ func validateLocalToolArgs(toolName string, args map[string]any) string {
 		if _, _, msg := checkString(args, "approval_id"); msg != "" {
 			return msg
 		}
+		if msg := checkWindowRef(toolName, args); msg != "" {
+			return msg
+		}
 	case "phone_run_script":
 		if _, _, msg := checkString(args, "name"); msg != "" {
 			return msg
@@ -327,6 +427,37 @@ func validateLocalToolArgs(toolName string, args map[string]any) string {
 		}
 		if _, _, msg := checkString(args, "approval_id"); msg != "" {
 			return msg
+		}
+		if msg := checkWindowRef(toolName, args); msg != "" {
+			return msg
+		}
+	case "phone_lock":
+		action, ok, msg := checkEnum(args, "action", "acquire", "release", "status")
+		if msg != "" {
+			return msg
+		}
+		if !ok {
+			return "action must be acquire, release or status."
+		}
+		if msg := checkWindowRef(toolName, args); msg != "" {
+			return msg
+		}
+		if _, _, msg := checkString(args, "label"); msg != "" {
+			return msg
+		}
+		if l, has, msg := checkString(args, "label"); msg == "" && has && len([]rune(strings.TrimSpace(l))) > 64 {
+			return "label must be at most 64 characters."
+		}
+		if ttl, has, msg := checkInt(args, "ttl_ms"); msg != "" {
+			return msg
+		} else if has && (ttl < 1000 || ttl > 600000) {
+			return "ttl_ms must be an integer from 1000 to 600000."
+		}
+		if action != "acquire" && nonNil(args, "ttl_ms") {
+			return "ttl_ms is only used with action \"acquire\"."
+		}
+		if action == "status" && nonNil(args, "label") {
+			return "label is only used with action \"acquire\"."
 		}
 	case "phone_scripts":
 		action, ok, msg := checkEnum(args, "action", "list", "get", "save", "delete")
@@ -409,8 +540,14 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		if _, _, msg := checkInt(m, "max_nodes"); msg != "" {
 			return msg
 		}
+		if msg := checkWindowRef(ctx, m); msg != "" {
+			return msg
+		}
 
 	case "screenshot":
+		if msg := checkWindowRef(ctx, m); msg != "" {
+			return msg
+		}
 		if _, _, msg := checkInt(m, "max_width"); msg != "" {
 			return msg
 		}
@@ -448,9 +585,12 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 				return "zoom must be a number from 1 to 16."
 			}
 		}
-		space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "screenshot")
+		space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "window", "screenshot")
 		if msg != "" {
 			return msg
+		}
+		if hasSpace && space == "window" && !nonNil(m, "window") {
+			return "coord_space \"window\" requires window."
 		}
 		_, hasShotID, msg := checkString(m, "screenshot_id")
 		if msg != "" {
@@ -498,9 +638,12 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 			if !hasX || !hasY || !hasW || !hasH || x < 0 || y < 0 || w < 1 || h < 1 {
 				return "crop requires integer x >= 0, y >= 0, width >= 1 and height >= 1."
 			}
-			cSpace, _, msg := checkEnum(crop, "coord_space", "screen", "screenshot")
+			cSpace, _, msg := checkEnum(crop, "coord_space", "screen", "window", "screenshot")
 			if msg != "" {
 				return "crop." + msg
+			}
+			if cSpace == "window" && !nonNil(m, "window") {
+				return "crop.coord_space \"window\" requires window."
 			}
 			_, hasCShot, msg := checkString(crop, "screenshot_id")
 			if msg != "" {
@@ -512,6 +655,9 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		}
 
 	case "click":
+		if msg := checkWindowRef(ctx, m); msg != "" {
+			return msg
+		}
 		_, hasNodeID, msg := checkStrictInt(m, "node_id")
 		if msg != "" {
 			return msg
@@ -528,13 +674,16 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		if msg != "" {
 			return msg
 		}
-		space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "screenshot")
+		space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "window", "screenshot")
 		if msg != "" {
 			return msg
 		}
 		_, hasShotID, msg := checkString(m, "screenshot_id")
 		if msg != "" {
 			return msg
+		}
+		if hasSpace && space == "window" && !nonNil(m, "window") {
+			return "coord_space \"window\" requires window."
 		}
 		longClick, _, msg := checkBool(m, "long_click")
 		if msg != "" {
@@ -650,6 +799,9 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		}
 
 	case "scroll":
+		if msg := checkWindowRef(ctx, m); msg != "" {
+			return msg
+		}
 		_, hasDir, msg := checkEnum(m, "direction", "down", "up", "left", "right")
 		if msg != "" {
 			return msg
@@ -690,9 +842,12 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		if msg != "" {
 			return msg
 		}
-		space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "screenshot")
+		space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "window", "screenshot")
 		if msg != "" {
 			return msg
+		}
+		if hasSpace && space == "window" && !nonNil(m, "window") {
+			return "coord_space \"window\" requires window."
 		}
 		_, hasShotID, msg := checkString(m, "screenshot_id")
 		if msg != "" {
@@ -718,7 +873,14 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		}
 
 	case "wait":
+		if msg := checkWindowRef(ctx, m); msg != "" {
+			return msg
+		}
 		hasSelKey, hasSelMod, msg := checkSelectorFields(ctx, m, false)
+		if msg != "" {
+			return msg
+		}
+		gone, hasGoneFlag, msg := checkBool(m, "gone")
 		if msg != "" {
 			return msg
 		}
@@ -748,8 +910,19 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		if !hasCond {
 			return "provide text, text_gone, package or a selector (desc, hint, text_regex, res_id, class, within)."
 		}
+		if hasGoneFlag && gone {
+			if !hasSelKey {
+				return "gone needs text or a selector key."
+			}
+			if hasGone && strings.TrimSpace(textGone) != "" {
+				return "use either gone or text_gone, not both."
+			}
+		}
 
 	case "drag":
+		if msg := checkWindowRef(ctx, m); msg != "" {
+			return msg
+		}
 		checkDragEnd := func(label, nodeKey, selKey, xKey, yKey string) (usesCoords bool, errMsg string) {
 			_, hasNode, msg := checkStrictInt(m, nodeKey)
 			if msg != "" {
@@ -818,9 +991,12 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		if msg != "" {
 			return msg
 		}
-		space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "screenshot")
+		space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "window", "screenshot")
 		if msg != "" {
 			return msg
+		}
+		if hasSpace && space == "window" && !nonNil(m, "window") {
+			return "coord_space \"window\" requires window."
 		}
 		_, hasShotID, msg := checkString(m, "screenshot_id")
 		if msg != "" {
@@ -849,6 +1025,9 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		}
 
 	case "pinch":
+		if msg := checkWindowRef(ctx, m); msg != "" {
+			return msg
+		}
 		if !nonNil(m, "scale") {
 			return "scale must be a number from 0.1 to 10.0 and not equal to 1.0."
 		}
@@ -875,9 +1054,12 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		if hasCenter && (!hasCX || !hasCY) {
 			return "provide both center_x and center_y."
 		}
-		space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "screenshot")
+		space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "window", "screenshot")
 		if msg != "" {
 			return msg
+		}
+		if hasSpace && space == "window" && !nonNil(m, "window") {
+			return "coord_space \"window\" requires window."
 		}
 		_, hasShotID, msg := checkString(m, "screenshot_id")
 		if msg != "" {
@@ -1061,6 +1243,9 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		}
 
 	case "find":
+		if msg := checkWindowRef(ctx, m); msg != "" {
+			return msg
+		}
 		hasSelKey, _, msg := checkSelectorFields(ctx, m, true)
 		if msg != "" {
 			return msg
@@ -1073,6 +1258,133 @@ func checkActionArgs(action, ctx string, m map[string]any) string {
 		if !hasSelKey {
 			return "give a selector: text, desc, hint, text_regex, res_id or class."
 		}
+
+	case "get_pixels":
+		return checkPixelsArgs(ctx, m)
+
+	case "ocr":
+		return checkOcrArgs(ctx, m)
 	}
 	return ""
+}
+
+func checkRegionArg(ctx string, m map[string]any) string {
+	if hasExplicitNull(m, "region") {
+		return "region must be an object with x, y, width and height."
+	}
+	if !nonNil(m, "region") {
+		return ""
+	}
+	o, ok := m["region"].(map[string]any)
+	if !ok {
+		return ctx + ".region must be an object with x, y, width and height."
+	}
+	if msg := rejectUnknownKeys(ctx+".region", o, keySet("x", "y", "width", "height"), nil); msg != "" {
+		return msg
+	}
+	x, hasX, msg := checkInt(o, "x")
+	if msg != "" {
+		return ctx + ".region." + msg
+	}
+	y, hasY, msg := checkInt(o, "y")
+	if msg != "" {
+		return ctx + ".region." + msg
+	}
+	w, hasW, msg := checkInt(o, "width")
+	if msg != "" {
+		return ctx + ".region." + msg
+	}
+	h, hasH, msg := checkInt(o, "height")
+	if msg != "" {
+		return ctx + ".region." + msg
+	}
+	if !hasX || !hasY || !hasW || !hasH || x < 0 || y < 0 || w < 1 || h < 1 {
+		return ctx + ".region requires integer x >= 0, y >= 0, width >= 1 and height >= 1."
+	}
+	return ""
+}
+
+func checkPixelsArgs(ctx string, m map[string]any) string {
+	if msg := checkWindowRef(ctx, m); msg != "" {
+		return msg
+	}
+	space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "window")
+	if msg != "" {
+		return msg
+	}
+	if hasSpace && space == "window" && !nonNil(m, "window") {
+		return "coord_space \"window\" requires window."
+	}
+	hasPoints := nonNil(m, "points")
+	if hasExplicitNull(m, "points") {
+		return "points must be an array of {x, y} objects."
+	}
+	hasRegion := nonNil(m, "region")
+	if hasPoints == hasRegion {
+		return "provide either points or region, not both."
+	}
+	if hasPoints {
+		arr, ok := m["points"].([]any)
+		if !ok {
+			return "points must be an array of {x, y} objects."
+		}
+		if len(arr) < 1 || len(arr) > 64 {
+			return "points must hold 1 to 64 {x, y} objects."
+		}
+		for i, raw := range arr {
+			o, ok := raw.(map[string]any)
+			if !ok {
+				return fmt.Sprintf("points[%d] must be an object with x and y.", i)
+			}
+			if msg := rejectUnknownKeys(fmt.Sprintf("%s.points[%d]", ctx, i), o, keySet("x", "y"), nil); msg != "" {
+				return msg
+			}
+			x, hasX, msg := checkInt(o, "x")
+			if msg != "" {
+				return fmt.Sprintf("points[%d].%s", i, msg)
+			}
+			y, hasY, msg := checkInt(o, "y")
+			if msg != "" {
+				return fmt.Sprintf("points[%d].%s", i, msg)
+			}
+			if !hasX || !hasY || x < 0 || y < 0 {
+				return fmt.Sprintf("points[%d] needs integer x and y >= 0.", i)
+			}
+		}
+		if nonNil(m, "step") || nonNil(m, "unique") {
+			return "step and unique are only used with region."
+		}
+	} else {
+		if msg := checkRegionArg(ctx, m); msg != "" {
+			return msg
+		}
+	}
+	if step, has, msg := checkInt(m, "step"); msg != "" {
+		return msg
+	} else if has && (step < 1 || step > 200) {
+		return "step must be an integer from 1 to 200."
+	}
+	if ms, has, msg := checkInt(m, "max_samples"); msg != "" {
+		return msg
+	} else if has && (ms < 1 || ms > 1024) {
+		return "max_samples must be an integer from 1 to 1024."
+	}
+	if _, _, msg := checkBool(m, "unique"); msg != "" {
+		return msg
+	}
+	return ""
+}
+
+func checkOcrArgs(ctx string, m map[string]any) string {
+	if msg := checkWindowRef(ctx, m); msg != "" {
+		return msg
+	}
+	space, hasSpace, msg := checkEnum(m, "coord_space", "screen", "window")
+	if msg != "" {
+		return msg
+	}
+	if hasSpace && space == "window" && !nonNil(m, "window") {
+		return "coord_space \"window\" requires window."
+	}
+	return checkRegionArg(ctx, m)
 }

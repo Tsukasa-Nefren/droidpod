@@ -37,21 +37,32 @@ On an unfamiliar screen, explore one input at a time: read the verdict and the s
 
 - To collect a whole list (transactions, chats, search results), call `phone_read_list` once instead of scrolling and reading by hand. Use `item_res_id` or `within` when the screen has more than one list, `stop_on_text` / `stop_regex` to stop at a known row, and `group_selector` for section/date headers. Check `stopped_by` and `truncated` before saying you saw everything.
 
+### Split screen and windows
+
+- Pass `window` (id, slot `left`/`right`/`top`/`bottom`/`full`/`floating`, package name, or `{id, slot, package}`) to `phone_get_tree`, `phone_screenshot`, `phone_wait`, `phone_click`, `phone_scroll`, `phone_drag`, `phone_pinch`, `phone_get_pixels` and `phone_ocr`. The tree, screenshot crop, pixels and OCR then cover only that window, and coordinates are window-relative unless you pass `coord_space:"screen"` or `"screenshot"`. A window that does not exist answers `window_not_found` (with the current `windows`); several matching windows answer `ambiguous_window` (with `candidates`).
+- Every window keeps its own tree, so node IDs from one window stay valid while another window is read or used. Two agents in different windows act at the same time; Android allows only one gesture at a time, so a gesture waits for the running one (up to about 2.5 s, then `busy`).
+- `phone_get_pixels` returns RGB colors at up to 64 points or a grid over a region (hex values, optional `unique` counts) without encoding a JPEG: useful for canvas games and color checks. `phone_ocr` is a small on-device Latin/digit OCR (no Hangul, no network); prefer the tree when it has text.
+- Use `phone_lock` to reserve the whole screen or `window` for a longer task (`action: "acquire"`, optional `label`, `ttl_ms` 1000–600000, default 120000), `"release"` to free it, `"status"` to list leases and locks. Other clients' tools for a conflicting scope answer `busy`; `phone_status.locks` also lists them.
+
 ### Scripts (`phone_script`)
 
 `phone_script` runs synchronous JavaScript (ES5.1+, no `async`, max 32 KiB, 30s default / 60s max, 30 delivered inputs max) in one call; `return` sets `result`. Under the default `run_approve_save` policy, ad-hoc scripts run immediately.
 
 | Global | Signature & notes |
 | --- | --- |
-| `status()` | Same as `phone_status` (includes `screen_lease`, `scripts`, `resources`). |
-| `read(opts)` | `phone_get_tree` defaulting to `format:"json"`, returning the unwrapped `screen` with `nodes[].node_id` (folded row text: `"a \| b"`). Supports `settle`. |
+| `status()` | Same as `phone_status` (includes `screen_lease`, `locks`, `scripts`, `resources`). |
+| `read(opts)` | `phone_get_tree` defaulting to `format:"json"`, returning the unwrapped `screen` with `nodes[].node_id` (folded row text: `"a \| b"`). Supports `settle` and `window`. |
 | `find(sel, opts)` | Read-only `{package, count, matches:[{node_id, text, desc, hint, res_id, class, bounds, clickable, editable, enabled}]}` (unfolded node text). `opts` accepts `{within, index, max, settle}`. Earlier IDs stay valid on an unchanged screen. |
 | `readField(sel, opts)` | Returns one match's `text`/`desc` (or `opts.take`: `text`/`desc`/`hint`/`res_id`/`class`) and optional `opts.regex`/`flags`/`index`. Throws `no_match` if unmatched. |
 | `click(target, opts)` | `target` is string (`text`), integer (`node_id`), or selector/coord object (`long_click` or `double_click`, not both). No `return_screenshot` in scripts. |
 | `type(text\|opts, opts)` | Accepts `type("hi", {target:{hint:"Search"}, submit:true})` or `type({text:"hi", node_id:7001})`. Put selector keys inside `target`. |
 | `scroll(dir\|opts, opts)` | String direction or options object (`until_text`, `node_id`, or `x1,y1,x2,y2`). |
 | `drag(opts)` / `pinch(scale\|opts, opts)` / `key(name, opts)` | Compound gestures (`hold_ms`, `scale != 1.0`, no `return_screenshot`) and Android 13+ special keys (`repeat` 1–20). |
-| `wait(text\|sel, opts)` | Defaults to `return_tree:false` (unlike `phone_wait`'s `true`) and throws `wait_timeout` on timeout. |
+| `wait(text\|sel, opts)` | Defaults to `return_tree:false` (unlike `phone_wait`'s `true`) and throws `wait_timeout` on timeout. `{gone:true}` waits for the match to disappear. |
+| `exists(sel, opts)` / `waitGone(sel, opts)` | `exists` is a boolean `find` (`max:1`); `waitGone` waits until the selector no longer matches (`gone:true`, `timeout_ms`), throwing `wait_timeout`. Both accept `window`. |
+| `pixel(x, y, opts)` / `pixels(opts)` | `phone_get_pixels`: one `{x, y, hex, r, g, b, a}` (string `#RRGGBB`, `[r,g,b]` or `{r,g,b}` colors for matching) or a points/region grid. Accept `window`. |
+| `matchPixel(x, y, color, opts)` / `waitPixel(x, y, color, opts)` | `matchPixel` compares with `tolerance` (default 16); `waitPixel` polls every `interval_ms` (default 200) up to `timeout_ms` (default 5000), `present:false` waits until it stops matching, throws `wait_timeout`. Accept `window`. |
+| `ocr(opts)` / `dismissAd(opts)` | `ocr` is `phone_ocr` (`window`, `region`, `coord_space`). `dismissAd({window?, max_rounds?, allow_corner?})` clicks a close/skip button candidate (`x`, `×`, `Close`, `Skip`, `닫기`, `건너뛰기`, `close` ids; default 3 rounds) or falls back to the window's top-right corner; returns `{dismissed, method:"node"\|"corner"\|null, attempts}`. |
 | `globalAction(name, opts)` | `back`, `home`, `recents`, `notifications`, `quick_settings`, `dismiss_notifications`, `wake`, `lock`; `opts` supports `{return_tree, settle}`. |
 | `openApp(app, opts)` / `openUrl(url, opts)` | Same as `phone_open_app` / `phone_open_url`. |
 | `apps(query)` / `notifications(opts)` / `replyNotification(opts)` / `readList(opts)` | Same as the matching MCP tools (pass an object for `opts`, never a bare string). |
@@ -62,6 +73,7 @@ On an unfamiliar screen, explore one input at a time: read the verdict and the s
 - Fatal stops (timeout, pause, `unknown` outcome, action cap, `blocked_app`, `protected_ui`, `device_locked`, `insufficient_scope`, `revoked`) abort immediately regardless of `try`/`catch`.
 - `outcome` tracks inputs only (a successful read-only script returns `ok:true, outcome:"not_sent"`). On failure, read `error_code`, `failed_call`, `logs`, `outputs` and `screen_summary`.
 - On `script_policy_blocked` / `script_not_approved` / `script_disabled` with `approval_url`, share the link and retry with the same code/name, same `args` and `approval_id`. When policy is `off` (no `approval_url`), ask the user to change the policy in the DroidPod app. Never rewrite code to work around policy. Offer to save a script (`phone_scripts` `save`) only when the user wants to repeat the task.
+- Every step that takes options accepts `window` (same values as the tools); passing `window` to `phone_script` / `phone_run_script` scopes the script's screen lease to that window and becomes the default window for every step that accepts one (a step's own `window` overrides it), so another agent can use the other half of a split screen. Scripts can call `ocr()`, `pixels()`, `pixel()` and `dismissAd()` for canvas games and reward apps.
 - For full script examples and error tables, also see MCP resource `droidpod://script-api`.
 
 ### Example — search an app

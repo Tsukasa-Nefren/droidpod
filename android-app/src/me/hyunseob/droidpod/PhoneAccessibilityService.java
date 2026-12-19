@@ -48,12 +48,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -118,6 +121,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private volatile String lastAppPackage = "";
     private volatile AgentOverlay overlay;
     final ControlScreenHold screenHold = new ControlScreenHold(this);
+    /** One dispatched gesture at a time, in arrival order (dispatchGesture cancels an active one). */
+    private final ReentrantLock gestureLock = new ReentrantLock(true);
+    private static final long GESTURE_QUEUE_WAIT_MS = 2500;
 
     // ---------------------------------------------------------------- lifecycle
 
@@ -347,33 +353,37 @@ public class PhoneAccessibilityService extends AccessibilityService {
             "text", "desc", "hint", "text_regex", "res_id", "class", "within", "index");
     private static final Set<String> TYPE_SELECTOR_HINT_KEYS = keys(
             "desc", "hint", "text_regex", "res_id", "class", "within", "index");
-    private static final Set<String> GET_TREE_KEYS = keys("format", "only_interactive", "max_nodes", "settle");
+    private static final Set<String> GET_TREE_KEYS = keys("format", "only_interactive", "max_nodes", "settle", "window");
     private static final Set<String> FIND_KEYS = keys(
-            "text", "desc", "hint", "text_regex", "res_id", "class", "within", "index", "max", "settle");
+            "text", "desc", "hint", "text_regex", "res_id", "class", "within", "index", "max", "settle", "window");
     private static final Set<String> CLICK_KEYS = keys(
             "node_id", "text", "desc", "hint", "text_regex", "res_id", "class", "within", "index",
             "x", "y", "coord_space", "screenshot_id", "long_click", "double_click",
-            "return_screenshot", "return_tree", "settle");
+            "return_screenshot", "return_tree", "settle", "window");
     private static final Set<String> DRAG_KEYS = keys(
             "from_node_id", "from", "x1", "y1", "to_node_id", "to", "x2", "y2",
             "coord_space", "screenshot_id", "hold_ms", "duration_ms",
-            "return_screenshot", "return_tree", "settle");
+            "return_screenshot", "return_tree", "settle", "window");
     private static final Set<String> PINCH_KEYS = keys(
             "scale", "node_id", "center_x", "center_y", "coord_space", "screenshot_id",
-            "duration_ms", "return_screenshot", "return_tree", "settle");
+            "duration_ms", "return_screenshot", "return_tree", "settle", "window");
     private static final Set<String> KEY_KEYS = keys("key", "repeat", "return_tree", "settle");
     private static final Set<String> TYPE_KEYS = keys(
             "text", "node_id", "target", "append", "ime_fallback", "submit", "return_tree", "settle");
     private static final Set<String> SCROLL_KEYS = keys(
             "direction", "node_id", "until_text", "exact", "max_scrolls",
-            "x1", "y1", "x2", "y2", "duration_ms", "coord_space", "screenshot_id", "return_tree", "settle");
+            "x1", "y1", "x2", "y2", "duration_ms", "coord_space", "screenshot_id", "return_tree", "settle",
+            "window");
     private static final Set<String> WAIT_KEYS = keys(
             "text", "text_gone", "exact", "package", "desc", "hint", "text_regex", "res_id", "class",
-            "within", "timeout_ms", "return_tree", "settle");
+            "within", "timeout_ms", "return_tree", "settle", "window", "gone");
     private static final Set<String> READ_LIST_KEYS = keys(
             "direction", "max_scrolls", "max_items", "within", "item_res_id",
             "stop_on_text", "exact", "stop_regex", "group_selector", "return_tree", "settle");
     private static final Set<String> GLOBAL_ACTION_KEYS = keys("action", "return_tree", "settle");
+    private static final Set<String> GET_PIXELS_KEYS = keys(
+            "window", "coord_space", "points", "region", "step", "max_samples", "unique");
+    private static final Set<String> OCR_KEYS = keys("window", "coord_space", "region");
 
     static boolean hasValue(JSONObject p, String key) {
         return p != null && p.has(key) && !p.isNull(key);
@@ -727,6 +737,22 @@ public class PhoneAccessibilityService extends AccessibilityService {
         return new Screenshot.ScreenContext(size[0], size[1], displayRotation(), snap.fgPkg, snap.windowId);
     }
 
+    /** The geometry a screenshot of p belongs to: the named window's, or the active one's. */
+    private Screenshot.ScreenContext screenContextFor(AccessibilityWindowInfo target) {
+        int[] size = screenSize();
+        if (target != null) {
+            return new Screenshot.ScreenContext(size[0], size[1], displayRotation(),
+                    windowPackage(target), target.getId());
+        }
+        return screenContext();
+    }
+
+    /** The root to read or scan for p: the named window's, else the active root. */
+    private AccessibilityNodeInfo currentRoot(JSONObject p, boolean input) throws BridgeException {
+        AccessibilityWindowInfo target = targetWindow(p, input);
+        return target != null ? windowRoot(target) : getActiveRoot();
+    }
+
     private int[] screenSize() {
         DisplayMetrics dm = new DisplayMetrics();
         try {
@@ -871,6 +897,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     /** @param guard leave out the title of a protected app's window, which the app chooses freely */
     private JSONObject windowJson(AccessibilityWindowInfo w, boolean guard) throws Exception {
         JSONObject o = new JSONObject();
+        o.put("id", w.getId());
         o.put("type", windowTypeName(w.getType()));
         String pkg = windowPackage(w);
         if (pkg != null) o.put("package", pkg);
@@ -879,8 +906,31 @@ public class PhoneAccessibilityService extends AccessibilityService {
         Rect b = new Rect();
         w.getBoundsInScreen(b);
         o.put("bounds", boundsJson(b));
+        if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) o.put("slot", slotOf(b));
         if (w.isActive()) o.put("active", true);
         return o;
+    }
+
+    private String slotOf(Rect bounds) {
+        int[] size = screenSize();
+        return WindowSlots.slot(bounds.left, bounds.top, bounds.right, bounds.bottom, size[0], size[1]);
+    }
+
+    private String slotOf(AccessibilityWindowInfo w) {
+        Rect b = new Rect();
+        w.getBoundsInScreen(b);
+        return slotOf(b);
+    }
+
+    /** A narrow shortcut bar from a non-app window, which never blocks the screen. */
+    private boolean isAccessoryBarWindow(AccessibilityWindowInfo w) {
+        Rect b = new Rect();
+        w.getBoundsInScreen(b);
+        int[] size = screenSize();
+        String pkg = windowPackage(w);
+        return WindowSlots.isAccessoryBar(
+                w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION,
+                SYSTEM_UI.equals(pkg), b.left, b.top, b.right, b.bottom, size[0], size[1]);
     }
 
     private JSONArray windowsJson(List<AccessibilityWindowInfo> ws, int max) {
@@ -930,6 +980,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private void rejectIfCovered(int x, int y, int nodeWindowId, boolean allowIme) throws BridgeException {
         AccessibilityWindowInfo top = null;
         for (AccessibilityWindowInfo w : windowsSafe()) { // topmost first
+            if (isAccessoryBarWindow(w)) continue;
             if (windowContains(w, x, y)) {
                 top = w;
                 break;
@@ -950,6 +1001,221 @@ public class PhoneAccessibilityService extends AccessibilityService {
         } catch (Exception ignored) {
         }
         throw e.withScreen();
+    }
+
+    // ---------------------------------------------------------------- window targeting
+
+    /** What a caller named to pick one window: id, slot, package or a mix. */
+    static final class WindowQuery {
+        Integer id;
+        String slot;
+        String pkg;
+
+        boolean isEmpty() {
+            return id == null && slot == null && pkg == null;
+        }
+    }
+
+    static boolean hasWindowParam(JSONObject p) {
+        return hasValue(p, "window");
+    }
+
+    static WindowQuery parseWindow(JSONObject p, boolean input) throws BridgeException {
+        if (p == null || !hasValue(p, "window")) return null;
+        Object raw = p.opt("window");
+        WindowQuery q = new WindowQuery();
+        String err = null;
+        if (raw instanceof Number) {
+            double d = ((Number) raw).doubleValue();
+            if (Double.isFinite(d) && d >= 0 && d <= Integer.MAX_VALUE && d == Math.rint(d)) q.id = (int) d;
+            else err = "window id must be a non-negative integer.";
+        } else if (raw instanceof String) {
+            String s = ((String) raw).trim();
+            if (WindowSlots.isSlot(s)) q.slot = s;
+            else if (!s.isEmpty() && s.indexOf('.') > 0 && !s.matches(".*\\s.*")) q.pkg = s;
+            else err = "window string must be a slot (full, left, right, top, bottom, floating) or a package name.";
+        } else if (raw instanceof JSONObject) {
+            JSONObject o = (JSONObject) raw;
+            java.util.Iterator<String> keys = o.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if ("id".equals(k)) {
+                    Object v = o.opt(k);
+                    if (v instanceof Number) {
+                        double d = ((Number) v).doubleValue();
+                        if (Double.isFinite(d) && d >= 0 && d <= Integer.MAX_VALUE && d == Math.rint(d)) q.id = (int) d;
+                        else err = "window.id must be a non-negative integer.";
+                    } else {
+                        err = "window.id must be a non-negative integer.";
+                    }
+                } else if ("slot".equals(k)) {
+                    Object v = o.opt(k);
+                    if (v instanceof String && WindowSlots.isSlot(((String) v).trim())) q.slot = ((String) v).trim();
+                    else err = "window.slot must be one of full, left, right, top, bottom, floating.";
+                } else if ("package".equals(k)) {
+                    Object v = o.opt(k);
+                    if (v instanceof String && !Selector.blank((String) v) && !((String) v).matches(".*\\s.*")) {
+                        q.pkg = ((String) v).trim();
+                    } else {
+                        err = "window.package must be a package name.";
+                    }
+                } else {
+                    err = "Unknown key for window: " + k + ". Use id, slot or package.";
+                }
+                if (err != null) break;
+            }
+            if (err == null && q.isEmpty()) err = "window needs id, slot or package.";
+        } else {
+            err = "window must be an id, a slot, a package name, or an object with id, slot or package.";
+        }
+        if (err != null) {
+            throw input ? BridgeException.notSent("invalid_args", err) : BridgeException.failed("invalid_args", err);
+        }
+        return q;
+    }
+
+    /** One window matching q from the windows on screen now, or a structured error. */
+    private AccessibilityWindowInfo resolveWindow(WindowQuery q, boolean input) throws BridgeException {
+        List<AccessibilityWindowInfo> ws = windowsSafe();
+        List<AccessibilityWindowInfo> matches = new ArrayList<>();
+        for (AccessibilityWindowInfo w : ws) {
+            if (q.id != null && w.getId() != q.id) continue;
+            if (q.slot != null) {
+                if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                if (!q.slot.equals(slotOf(w))) continue;
+            }
+            if (q.pkg != null && !q.pkg.equals(windowPackage(w))) continue;
+            matches.add(w);
+        }
+        if (matches.isEmpty()) {
+            JSONArray avail = windowsJson(ws, 5);
+            BridgeException e = BridgeException.notSent("window_not_found",
+                    "No window matches the requested window.").put("windows", avail);
+            throw input ? e : e;
+        }
+        if (matches.size() == 1) return matches.get(0);
+        // Prefer app windows; then the focused one; then the active one; then the largest.
+        List<AccessibilityWindowInfo> apps = new ArrayList<>();
+        for (AccessibilityWindowInfo w : matches) {
+            if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) apps.add(w);
+        }
+        List<AccessibilityWindowInfo> pool = apps.isEmpty() ? matches : apps;
+        List<AccessibilityWindowInfo> focused = new ArrayList<>();
+        for (AccessibilityWindowInfo w : pool) if (w.isFocused()) focused.add(w);
+        if (!focused.isEmpty()) pool = focused;
+        if (pool.size() == 1) return pool.get(0);
+        List<AccessibilityWindowInfo> active = new ArrayList<>();
+        for (AccessibilityWindowInfo w : pool) if (w.isActive()) active.add(w);
+        if (!active.isEmpty()) pool = active;
+        if (pool.size() == 1) return pool.get(0);
+        Rect best = new Rect(), other = new Rect();
+        AccessibilityWindowInfo top = null;
+        long topArea = -1;
+        boolean tie = false;
+        for (AccessibilityWindowInfo w : pool) {
+            w.getBoundsInScreen(best);
+            long area = (long) best.width() * best.height();
+            if (area > topArea) {
+                topArea = area;
+                top = w;
+                tie = false;
+            } else if (area == topArea) {
+                tie = true;
+            }
+        }
+        if (!tie && top != null) return top;
+        JSONArray candidates = new JSONArray();
+        boolean guard = Prefs.sensitiveGuardEnabled(this);
+        for (AccessibilityWindowInfo w : pool) {
+            if (candidates.length() >= 8) break;
+            try {
+                candidates.put(windowJson(w, guard));
+            } catch (Exception ignored) {
+            }
+        }
+        throw BridgeException.notSent("ambiguous_window",
+                        pool.size() + " windows match; add window.id or a slot/package that names one.")
+                .put("candidates", candidates);
+    }
+
+    /** The window named by p's `window` argument, or null when p names none. */
+    private AccessibilityWindowInfo targetWindow(JSONObject p, boolean input) throws BridgeException {
+        WindowQuery q = parseWindow(p, input);
+        return q == null ? null : resolveWindow(q, input);
+    }
+
+    /** Window id for RpcDispatcher's per-window input lock, or -1 without a window argument. */
+    int windowIdForInput(JSONObject p) throws BridgeException {
+        WindowQuery q = parseWindow(p, true);
+        return q == null ? -1 : resolveWindow(q, true).getId();
+    }
+
+    private AccessibilityNodeInfo windowRoot(AccessibilityWindowInfo w) throws BridgeException {
+        AccessibilityNodeInfo root = null;
+        try {
+            root = w.getRoot();
+        } catch (Exception ignored) {
+        }
+        if (root == null) {
+            throw BridgeException.notSent("window_not_found", "The target window has no readable content.");
+        }
+        return root;
+    }
+
+    JSONObject windowInfoJson(AccessibilityWindowInfo w) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("id", w.getId());
+        Rect b = new Rect();
+        w.getBoundsInScreen(b);
+        if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) o.put("slot", slotOf(b));
+        String pkg = windowPackage(w);
+        if (pkg != null) o.put("package", pkg);
+        o.put("bounds", boundsJson(b));
+        if (w.isActive()) o.put("active", true);
+        return o;
+    }
+
+    /** Maps a point given relative to win into screen pixels, or throws out_of_bounds. */
+    private static int[] windowPoint(AccessibilityWindowInfo win, int x, int y) throws BridgeException {
+        Rect b = new Rect();
+        win.getBoundsInScreen(b);
+        int sx = b.left + x, sy = b.top + y;
+        if (x < 0 || y < 0 || !b.contains(sx, sy)) {
+            throw BridgeException.notSent("out_of_bounds",
+                    "(" + x + "," + y + ") is outside the " + b.width() + "x" + b.height() + " window.");
+        }
+        return new int[] {sx, sy};
+    }
+
+    /**
+     * The coordinate space of a point argument: "window" (the default when a
+     * window is named), "screen", or "screenshot".
+     */
+    private static String inputSpace(JSONObject p, AccessibilityWindowInfo win) throws BridgeException {
+        String space;
+        if (p == null || p.isNull("coord_space")) {
+            space = win != null ? "window" : "screen";
+        } else {
+            space = p.optString("coord_space", "screen");
+        }
+        if (!"window".equals(space) && !"screen".equals(space) && !"screenshot".equals(space)) {
+            throw BridgeException.notSent("invalid_args",
+                    "coord_space must be screen, window or screenshot.");
+        }
+        if ("window".equals(space) && win == null) {
+            throw BridgeException.notSent("invalid_args", "coord_space \"window\" needs a window argument.");
+        }
+        return space;
+    }
+
+    private static void requireInsideWindow(AccessibilityWindowInfo win, int x, int y) throws BridgeException {
+        if (win == null) return;
+        Rect b = new Rect();
+        win.getBoundsInScreen(b);
+        if (!b.contains(x, y)) {
+            throw BridgeException.notSent("out_of_bounds",
+                    "(" + x + "," + y + ") is outside the requested " + b.width() + "x" + b.height() + " window.");
+        }
     }
 
     // ---------------------------------------------------------------- protected screens
@@ -979,6 +1245,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             return fg;
         }
         for (AccessibilityWindowInfo w : ws) {
+            if (isAccessoryBarWindow(w)) continue;
             String pkg = windowPackage(w);
             if (apps.covers(pkg)) {
                 clearScreenshots();
@@ -1147,6 +1414,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         final Map<String, String> names = protectedAppNames();
         final Rect r = new Rect();
         for (AccessibilityWindowInfo w : ws) {
+            if (isAccessoryBarWindow(w)) continue;
             final boolean systemUi = SYSTEM_UI.equals(windowPackage(w));
             final boolean app = w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION;
             AccessibilityNodeInfo root;
@@ -1215,8 +1483,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * work the same on legacy devices.
      */
     public JSONObject takeLegacyScreenshotBase64(JSONObject p) throws Exception {
-        Screenshot.ScreenContext ctx = screenContext();
-        Screenshot shot = Screenshot.create(ctx, p, lastScreenshotFor(p));
+        AccessibilityWindowInfo targetWin = targetWindow(p, false);
+        Screenshot.ScreenContext ctx = screenContextFor(targetWin);
+        Screenshot shot = Screenshot.create(ctx, prepareShotParams(p, targetWin), lastScreenshotFor(p));
         int quality = p.optInt("quality", 75);
         AgentOverlay ov = overlay;
         Bitmap soft;
@@ -1252,7 +1521,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
         recheckScreen();
         guardPixels();
-        shot.checkContext(screenContext());
+        shot.checkContext(screenContextFor(targetWin));
+        if (targetWin != null) out.put("window", windowInfoJson(targetWin));
         recordScreenshot(p, shot);
         return out;
     }
@@ -1269,8 +1539,21 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
     }
 
+    private AccessibilityWindowInfo windowById(int id) {
+        if (id < 0) return null;
+        for (AccessibilityWindowInfo w : windowsSafe()) {
+            if (w.getId() == id) return w;
+        }
+        return null;
+    }
+
     public Snapshot snapshot() {
         return snapshot(windowsSafe(), getActiveRoot());
+    }
+
+    private Snapshot snapshotFor(AccessibilityWindowInfo target) throws BridgeException {
+        if (target == null) return snapshot();
+        return snapshot(windowsSafe(), windowRoot(target));
     }
 
     private Snapshot snapshot(List<AccessibilityWindowInfo> ws, AccessibilityNodeInfo root) {
@@ -1440,21 +1723,31 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private static final class Generation {
         final int gen;
         final int windowId;
-        /** {@link #inputSeq} when the tree was taken: an input since then means a fresh tree. */
+        /** {@link #inputSeq} when the tree was taken: an unscoped input since then means a fresh tree. */
         final long inputMark;
+        /** Inputs sent to this window since the tree was taken. */
+        final long windowMark;
+        /** Whether this tree was captured for a named window rather than the active one. */
+        final boolean scoped;
         /** The window the tree was taken of; null for a tree with no nodes. */
         final Snapshot snap;
         final List<Entry> entries = new ArrayList<>();
         final Map<AccessibilityNodeInfo, Integer> index = new HashMap<>();
 
         Generation(int gen, int windowId) {
-            this(gen, windowId, -1, null);
+            this(gen, windowId, -1, 0, false, null);
         }
 
         Generation(int gen, int windowId, long inputMark, Snapshot snap) {
+            this(gen, windowId, inputMark, 0, false, snap);
+        }
+
+        Generation(int gen, int windowId, long inputMark, long windowMark, boolean scoped, Snapshot snap) {
             this.gen = gen;
             this.windowId = windowId;
             this.inputMark = inputMark;
+            this.windowMark = windowMark;
+            this.scoped = scoped;
             this.snap = snap;
         }
 
@@ -1500,15 +1793,39 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private volatile Generation current;
+    /** The latest window-scoped tree of each window, kept beside the active window's so two agents' node_ids stay valid. */
+    private final ConcurrentHashMap<Integer, Generation> scopedCurrent = new ConcurrentHashMap<>();
     private final Object genLock = new Object();
     private int genNext = -1;
     private int genLimit = -1;
     /** Counts inputs sent (RpcDispatcher calls {@link #noteInput} before each). */
-    private final java.util.concurrent.atomic.AtomicLong inputSeq = new java.util.concurrent.atomic.AtomicLong();
+    private final AtomicLong inputSeq = new AtomicLong();
+    /** Per-window input counters, so an input in one split-screen window leaves the other's ids valid. */
+    private final ConcurrentHashMap<Integer, AtomicLong> windowInputSeq = new ConcurrentHashMap<>();
 
-    /** An input is about to run: the next read-only find takes a fresh tree. */
+    /** An unscoped input is about to run: every tree becomes stale. */
     public void noteInput() {
         inputSeq.incrementAndGet();
+    }
+
+    /** An input scoped to windowId is about to run: only trees of that window become stale. */
+    public void noteInput(int windowId) {
+        if (windowId < 0) {
+            inputSeq.incrementAndGet();
+            return;
+        }
+        AtomicLong mark = windowInputSeq.get(windowId);
+        if (mark == null) {
+            AtomicLong fresh = new AtomicLong();
+            mark = windowInputSeq.putIfAbsent(windowId, fresh);
+            if (mark == null) mark = fresh;
+        }
+        mark.incrementAndGet();
+    }
+
+    long windowMark(int windowId) {
+        AtomicLong mark = windowInputSeq.get(windowId);
+        return mark == null ? 0 : mark.get();
     }
 
     /**
@@ -1518,10 +1835,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * it was taken, and no protected app on screen. Otherwise null. Ids keep
      * their own check (resolveNode), so a node that changed is still stale.
      */
-    private Generation reusableGeneration(List<AccessibilityWindowInfo> ws, AccessibilityNodeInfo root) {
-        Generation g = current;
+    private Generation reusableGeneration(List<AccessibilityWindowInfo> ws, AccessibilityNodeInfo root, boolean scoped) {
+        Generation g = scoped ? scopedCurrent.get(root == null ? -1 : root.getWindowId()) : current;
         if (g == null || g.snap == null || root == null || g.windowId != root.getWindowId()) return null;
-        if (g.inputMark != inputSeq.get()) return null;
+        if (g.scoped != scoped) return null;
+        if (g.inputMark != inputSeq.get() || g.windowMark != windowMark(g.windowId)) return null;
         Snapshot now = snapshot(ws, root);
         if (!g.snap.sameWindow(now) || !eq(g.snap.fgPkg, now.fgPkg)) return null;
         if (sensitiveOnScreen(ws) != null) return null;
@@ -1552,16 +1870,44 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * id is from an older tree, the node left the active window, or the view
      * was recycled for other content (RecyclerView / LazyColumn).
      */
-    private AccessibilityNodeInfo resolveNode(int nodeId) throws BridgeException {
+    private Generation generationHolding(int nodeId) {
         Generation g = current;
+        if (g != null && g.get(nodeId) != null) return g;
+        for (Generation sg : scopedCurrent.values()) {
+            if (sg != null && sg.get(nodeId) != null) return sg;
+        }
+        return null;
+    }
+
+    private void storeGeneration(Generation g, boolean scoped) {
+        if (scoped && g.windowId >= 0) scopedCurrent.put(g.windowId, g);
+        else current = g;
+    }
+
+    /** Drops window trees whose window has closed, so the map stays as small as the screen. */
+    private void pruneScopedGenerations(List<AccessibilityWindowInfo> ws) {
+        if (scopedCurrent.isEmpty()) return;
+        java.util.Set<Integer> live = new java.util.HashSet<>();
+        for (AccessibilityWindowInfo w : ws) live.add(w.getId());
+        scopedCurrent.keySet().removeIf(id -> !live.contains(id));
+    }
+
+    private AccessibilityNodeInfo resolveNode(int nodeId) throws BridgeException {
+        Generation g = generationHolding(nodeId);
         Entry e = g == null ? null : g.get(nodeId);
         if (e == null) throw stale(nodeId, "it does not belong to the latest tree");
         AccessibilityNodeInfo n = e.node;
         if (!n.refresh()) throw stale(nodeId, "the node is gone");
         if (!n.isVisibleToUser()) throw stale(nodeId, "the node is no longer visible");
-        AccessibilityNodeInfo root = getActiveRoot();
-        if (root == null || root.getWindowId() != n.getWindowId()) {
-            throw stale(nodeId, "its window is no longer the active window");
+        if (g.scoped) {
+            if (g.windowId != n.getWindowId() || windowById(n.getWindowId()) == null) {
+                throw stale(nodeId, "its window is gone");
+            }
+        } else {
+            AccessibilityNodeInfo root = getActiveRoot();
+            if (root == null || root.getWindowId() != n.getWindowId()) {
+                throw stale(nodeId, "its window is no longer the active window");
+            }
         }
         if (!e.shows(ScreenTree.describe(n))) {
             throw stale(nodeId, "the view now shows different content");
@@ -1590,7 +1936,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
         int limit = Math.max(10, Math.min(p.optInt("max_nodes", 120), 300));
 
         List<AccessibilityWindowInfo> ws = windowsSafe();
-        AccessibilityNodeInfo root = getActiveRoot();
+        AccessibilityWindowInfo target = targetWindow(p, false);
+        AccessibilityNodeInfo root = target != null ? windowRoot(target) : getActiveRoot();
+        boolean scoped = target != null;
+        int targetedId = target != null ? target.getId() : -1;
+        pruneScopedGenerations(ws);
         Capture cap = new Capture();
         cap.snap = snapshot(ws, root);
 
@@ -1605,13 +1955,15 @@ public class PhoneAccessibilityService extends AccessibilityService {
         screen.put("is_locked", isLocked());
         screen.put("ime_visible", imeBounds(ws) != null);
         screen.put("windows", windowsJson(ws, 5));
+        if (target != null) screen.put("window", windowInfoJson(target));
 
         // Every tree a client ever receives is built here, so this one check
         // also covers the screen an allowed input led into (a tap on a
         // launcher icon, a link, the back button).
         String blocked = sensitiveOnScreen(ws);
         if (blocked != null) {
-            current = new Generation(nextGen(), -1);
+            Generation emptyGen = new Generation(nextGen(), targetedId);
+            storeGeneration(emptyGen, scoped);
             screen.put("truncated", false);
             screen.put("node_count", 0);
             screen.put("error", "blocked_app");
@@ -1622,7 +1974,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
 
         if (root == null) {
-            current = new Generation(nextGen(), -1);
+            Generation emptyGen = new Generation(nextGen(), targetedId);
+            storeGeneration(emptyGen, scoped);
             screen.put("truncated", false);
             screen.put("node_count", 0);
             screen.put("error", "no_active_window");
@@ -1642,7 +1995,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
             truncated[0] = true;
         }
 
-        Generation g = new Generation(nextGen(), root.getWindowId(), inputSeq.get(), cap.snap);
+        Generation g = new Generation(nextGen(), root.getWindowId(), inputSeq.get(),
+                windowMark(root.getWindowId()), scoped, cap.snap);
         StringBuilder lines = new StringBuilder();
         JSONArray nodes = new JSONArray();
         int count = 0;
@@ -1660,7 +2014,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 nodes.put(ScreenTree.nodeJson(id, n));
             }
         }
-        current = g;
+        storeGeneration(g, scoped);
 
         screen.put("truncated", truncated[0]);
         screen.put("node_count", count);
@@ -1673,10 +2027,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     /** A selectable target, addressed by an id from the generation attached to the same result. */
-    private JSONObject candidateJson(AccessibilityNodeInfo node, String matched) throws Exception {
+    private JSONObject candidateJson(AccessibilityNodeInfo node, String matched, Generation g) throws Exception {
         ScreenTree.N n = ScreenTree.describe(node);
         JSONObject o = new JSONObject();
-        Generation g = current;
         int id = g == null ? -1 : g.idFor(n);
         if (id > 0) o.put("node_id", id);
         o.put("class", n.cls);
@@ -1691,9 +2044,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     /** A text match, reported as the row it belongs to so its id is one the tree shows. */
-    private JSONObject matchJson(AccessibilityNodeInfo match, String matched) throws Exception {
+    private JSONObject matchJson(AccessibilityNodeInfo match, String matched, Generation g) throws Exception {
         AccessibilityNodeInfo row = actionableAncestor(match, false);
-        return candidateJson(row != null ? row : match, matched);
+        return candidateJson(row != null ? row : match, matched, g);
     }
 
     /**
@@ -2138,7 +2491,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
      */
     private AccessibilityNodeInfo resolveSelector(Selector sel, boolean longClick, boolean editable, JSONObject p)
             throws Exception {
-        AccessibilityNodeInfo root = getActiveRoot();
+        AccessibilityWindowInfo targetWin = targetWindow(p, true);
+        AccessibilityNodeInfo root = targetWin != null ? windowRoot(targetWin) : getActiveRoot();
         if (root == null) {
             throw BridgeException.notSent("no_active_window", "No active window to search.").withScreen();
         }
@@ -2187,7 +2541,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         for (AccessibilityNodeInfo t : targets) {
             if (candidates.length() >= 8) break;
             String[] td = shownText(targetsOf.get(t));
-            candidates.put(candidateJson(t, !td[0].isEmpty() ? td[0] : td[1]));
+            Generation g = targetWin != null ? scopedCurrent.get(targetWin.getId()) : current;
+            candidates.put(candidateJson(t, !td[0].isEmpty() ? td[0] : td[1], g));
         }
         throw BridgeException.notSent("ambiguous_selector",
                         targets.size() + " targets match; refusing to guess. Add index or a narrower key.")
@@ -2213,9 +2568,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
         int max = Math.max(1, Math.min(maxOpt == null ? 50 : maxOpt, 200));
         steadyScreen(settleMode);
         JSONObject out = new JSONObject();
-        AccessibilityNodeInfo root = getActiveRoot();
+        AccessibilityWindowInfo target = targetWindow(p, false);
+        boolean scoped = target != null;
+        AccessibilityNodeInfo root = target != null ? windowRoot(target) : getActiveRoot();
         List<AccessibilityWindowInfo> ws = windowsSafe();
-        Generation g = reusableGeneration(ws, root);
+        Generation g = reusableGeneration(ws, root, scoped);
         // A tree with too few ids left for this answer is not added to: the
         // matches start a fresh one instead of coming back without ids.
         if (g != null && g.free() < max) g = null;
@@ -2225,13 +2582,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
             out.put("package", g.snap.fgPkg);
         } else {
             JSONObject treeParams = new JSONObject().put("format", "json").put("max_nodes", 300);
+            if (hasValue(p, "window")) treeParams.put("window", p.opt("window"));
             Capture cap = capture(treeParams);
             String err = cap.screen.optString("error", "");
             if ("blocked_app".equals(err)) {
                 throw BridgeException.blockedApp(cap.screen.optString("blocked_package", ""));
             }
             out.put("package", cap.snap.fgPkg);
-            root = getActiveRoot();
+            root = target != null ? windowRoot(target) : getActiveRoot();
             if (root == null || !err.isEmpty()) {
                 out.put("count", 0);
                 out.put("matches", new JSONArray());
@@ -2276,7 +2634,26 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     // ---------------------------------------------------------------- gestures
 
-    private enum Gesture { COMPLETED, CANCELLED, REJECTED, TIMEOUT }
+    private enum Gesture { COMPLETED, CANCELLED, REJECTED, TIMEOUT, BUSY }
+
+    /**
+     * Android cancels any gesture already in progress when dispatchGesture is
+     * called again (even by another service), so every dispatch goes through
+     * this fair FIFO queue: a second gesture waits for the first to finish.
+     */
+    private boolean acquireGestureSlot() {
+        try {
+            return gestureLock.tryLock(GESTURE_QUEUE_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static BridgeException gestureQueueBusy() {
+        return BridgeException.notSent("busy",
+                "Another gesture is still running on the phone; the gesture queue is busy. Retry shortly.");
+    }
 
     private Gesture runGesture(Path path, long durationMs) {
         GestureDescription gd = new GestureDescription.Builder()
@@ -2286,28 +2663,44 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private Gesture runGesture(GestureDescription gd, long totalDurationMs) {
+        if (!acquireGestureSlot()) return Gesture.BUSY;
+        try {
+            return runGestureLocked(gd, totalDurationMs);
+        } finally {
+            gestureLock.unlock();
+        }
+    }
+
+    /** One dispatch while the caller holds gestureLock. The indicator steps aside for it. */
+    private Gesture runGestureLocked(GestureDescription gd, long totalDurationMs) {
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<Gesture> result = new AtomicReference<>(Gesture.TIMEOUT);
-        boolean dispatched = dispatchGesture(gd, new GestureResultCallback() {
-            @Override
-            public void onCompleted(GestureDescription gestureDescription) {
-                result.set(Gesture.COMPLETED);
-                latch.countDown();
-            }
-
-            @Override
-            public void onCancelled(GestureDescription gestureDescription) {
-                result.set(Gesture.CANCELLED);
-                latch.countDown();
-            }
-        }, null);
-        if (!dispatched) return Gesture.REJECTED;
+        AgentOverlay ov = overlay;
+        if (ov != null) ov.beginInputPassthrough();
         try {
-            latch.await(totalDurationMs + 2000, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
+            boolean dispatched = dispatchGesture(gd, new GestureResultCallback() {
+                @Override
+                public void onCompleted(GestureDescription gestureDescription) {
+                    result.set(Gesture.COMPLETED);
+                    latch.countDown();
+                }
+
+                @Override
+                public void onCancelled(GestureDescription gestureDescription) {
+                    result.set(Gesture.CANCELLED);
+                    latch.countDown();
+                }
+            }, null);
+            if (!dispatched) return Gesture.REJECTED;
+            try {
+                latch.await(totalDurationMs + 2000, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return result.get();
+        } finally {
+            if (ov != null) ov.endInputPassthrough();
         }
-        return result.get();
     }
 
     /** A cancelled or unconfirmed gesture may have touched the screen partway. */
@@ -2317,6 +2710,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 return;
             case REJECTED:
                 throw BridgeException.notSent("gesture_rejected", "The system refused to dispatch the gesture.");
+            case BUSY:
+                throw gestureQueueBusy();
             case CANCELLED:
                 throw BridgeException.unknown("gesture_cancelled",
                         "The gesture was cancelled partway and may have partly landed.").withScreen();
@@ -2369,12 +2764,21 @@ public class PhoneAccessibilityService extends AccessibilityService {
      */
     private void dragGesture(int x1, int y1, int x2, int y2, int toWinId, long holdMs, long durationMs)
             throws BridgeException {
+        if (!acquireGestureSlot()) throw gestureQueueBusy();
         Path movePath = new Path();
         movePath.moveTo(x1, y1);
         movePath.lineTo(x2, y2);
+        AgentOverlay ov = overlay;
         if (holdMs <= 0) {
-            cursorDrag(x1, y1, x2, y2, durationMs);
-            requireCompleted(runGesture(movePath, durationMs));
+            try {
+                cursorDrag(x1, y1, x2, y2, durationMs);
+                GestureDescription moveGd = new GestureDescription.Builder()
+                        .addStroke(new GestureDescription.StrokeDescription(movePath, 0, durationMs))
+                        .build();
+                requireCompleted(runGestureLocked(moveGd, durationMs));
+            } finally {
+                gestureLock.unlock();
+            }
             return;
         }
         Path holdPath = new Path();
@@ -2389,8 +2793,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
         AtomicBoolean expired = new AtomicBoolean(false);
         AtomicReference<Gesture> result = new AtomicReference<>(Gesture.TIMEOUT);
         AtomicReference<BridgeException> abortError = new AtomicReference<>();
-        cursorPress(x1, y1, holdMs);
-        boolean dispatched = dispatchGesture(holdGd, new GestureResultCallback() {
+        if (ov != null) ov.beginInputPassthrough();
+        boolean dispatched;
+        try {
+            cursorPress(x1, y1, holdMs);
+            dispatched = dispatchGesture(holdGd, new GestureResultCallback() {
             @Override
             public void onCompleted(GestureDescription gestureDescription) {
                 if (expired.get()) return;
@@ -2444,26 +2851,36 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 }
             }
 
-            @Override
-            public void onCancelled(GestureDescription gestureDescription) {
-                result.set(Gesture.CANCELLED);
-                latch.countDown();
-            }
-        }, null);
-        if (!dispatched) {
-            requireCompleted(Gesture.REJECTED);
-            return;
+                @Override
+                public void onCancelled(GestureDescription gestureDescription) {
+                    result.set(Gesture.CANCELLED);
+                    latch.countDown();
+                }
+            }, null);
+        } catch (RuntimeException e) {
+            if (ov != null) ov.endInputPassthrough();
+            gestureLock.unlock();
+            throw e;
         }
         try {
-            if (!latch.await(holdMs + durationMs + 3000, TimeUnit.MILLISECONDS)) {
-                expired.set(true);
+            if (!dispatched) {
+                requireCompleted(Gesture.REJECTED);
+                return;
             }
-        } catch (InterruptedException ignored) {
-            expired.set(true);
-            Thread.currentThread().interrupt();
+            try {
+                if (!latch.await(holdMs + durationMs + 3000, TimeUnit.MILLISECONDS)) {
+                    expired.set(true);
+                }
+            } catch (InterruptedException ignored) {
+                expired.set(true);
+                Thread.currentThread().interrupt();
+            }
+            if (abortError.get() != null) throw abortError.get();
+            requireCompleted(result.get());
+        } finally {
+            if (ov != null) ov.endInputPassthrough();
+            gestureLock.unlock();
         }
-        if (abortError.get() != null) throw abortError.get();
-        requireCompleted(result.get());
     }
 
     private Gesture pinchGesture(int f1x1, int f1y1, int f1x2, int f1y2,
@@ -2536,12 +2953,379 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * A raw software frame of the whole display (no scaling, no grid), for
+     * pixel sampling and OCR. Package-private so Robolectric tests can supply
+     * a frame directly.
+     */
+    Bitmap captureSoftwareFrame() throws Exception {
+        if (Build.VERSION.SDK_INT < 30) {
+            throw BridgeException.failed("unsupported", "Screen capture requires Android 11+ (API 30)");
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<Bitmap> ref = new AtomicReference<>();
+        AtomicReference<BridgeException> errRef = new AtomicReference<>();
+        AgentOverlay ov = overlay;
+        if (ov != null) ov.suppressForScreenshot(true);
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, SHOT_EXECUTOR, new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult screenshot) {
+                    HardwareBuffer hb = screenshot.getHardwareBuffer();
+                    Bitmap hw = null;
+                    try {
+                        hw = Bitmap.wrapHardwareBuffer(hb, screenshot.getColorSpace());
+                        if (hw == null) throw new IllegalStateException("Cannot wrap screenshot");
+                        Bitmap soft = hw.copy(Bitmap.Config.ARGB_8888, false);
+                        if (soft == null) throw new IllegalStateException("Cannot copy screenshot");
+                        ref.set(soft);
+                    } catch (Throwable t) {
+                        errRef.set(BridgeException.failed("screenshot_failed",
+                                "Could not read the screenshot pixels."));
+                    } finally {
+                        if (hw != null) hw.recycle();
+                        if (hb != null) hb.close();
+                        latch.countDown();
+                    }
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    errRef.set(BridgeException.failed("screenshot_failed",
+                            "takeScreenshot failed with errorCode=" + errorCode));
+                    latch.countDown();
+                }
+            });
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw BridgeException.failed("screenshot_timeout", "takeScreenshot timed out");
+            }
+        } finally {
+            if (ov != null) ov.suppressForScreenshot(false);
+        }
+        if (errRef.get() != null) throw errRef.get();
+        if (ref.get() == null) throw BridgeException.failed("screenshot_failed", "No screenshot frame was returned.");
+        return ref.get();
+    }
+
+    /**
+     * Screenshot parameters translated for a named window: its bounds become
+     * the default crop, and window-relative crop/zoom coordinates move to
+     * screen pixels before Screenshot sees them.
+     */
+    private JSONObject prepareShotParams(JSONObject p, AccessibilityWindowInfo target) throws Exception {
+        if (target == null) return p;
+        Rect wb = new Rect();
+        target.getBoundsInScreen(wb);
+        JSONObject out = new JSONObject(p.toString());
+        out.remove("window");
+        Object rawCrop = p.opt("crop");
+        boolean zoom = hasValue(p, "zoom") || hasValue(p, "center_x") || hasValue(p, "center_y");
+        if (rawCrop instanceof JSONObject) {
+            JSONObject c = new JSONObject(rawCrop.toString());
+            String cs = c.isNull("coord_space") ? "window" : c.optString("coord_space", "window");
+            if ("window".equals(cs)) {
+                int cx = c.optInt("x", 0), cy = c.optInt("y", 0);
+                int cw = c.optInt("width", 0), ch = c.optInt("height", 0);
+                if (cx < 0 || cy < 0 || cw < 1 || ch < 1 || cx + cw > wb.width() || cy + ch > wb.height()) {
+                    throw BridgeException.failed("out_of_bounds",
+                            "crop is outside the " + wb.width() + "x" + wb.height() + " window.");
+                }
+                c.put("x", wb.left + cx);
+                c.put("y", wb.top + cy);
+                c.put("coord_space", "screen");
+            }
+            out.put("crop", c);
+        } else if (zoom) {
+            String cs = p.isNull("coord_space") ? "window" : p.optString("coord_space", "window");
+            if (!"screenshot".equals(cs)) {
+                int cx = p.optInt("center_x", 0), cy = p.optInt("center_y", 0);
+                if (!WindowSlots.contains(0, 0, wb.width(), wb.height(), cx, cy)) {
+                    throw BridgeException.failed("out_of_bounds",
+                            "center is outside the " + wb.width() + "x" + wb.height() + " window.");
+                }
+                out.put("center_x", wb.left + cx);
+                out.put("center_y", wb.top + cy);
+                out.put("coord_space", "screen");
+                out.remove("screenshot_id");
+            }
+        } else {
+            JSONObject c = new JSONObject();
+            c.put("x", wb.left);
+            c.put("y", wb.top);
+            c.put("width", wb.width());
+            c.put("height", wb.height());
+            c.put("coord_space", "screen");
+            out.put("crop", c);
+        }
+        return out;
+    }
+
+    /** Raw shape of a region argument: x, y, width, height relative to the base space. */
+    private int[] parseRegion(JSONObject r, String ctx, boolean input) throws BridgeException {
+        if (r == null) throw BridgeException.failed("invalid_args", ctx + " must be an object with x, y, width and height.");
+        int[] vals = new int[4];
+        String[] names = {"x", "y", "width", "height"};
+        for (int i = 0; i < 4; i++) {
+            Object v = r.opt(names[i]);
+            if (!(v instanceof Number)) {
+                throw BridgeException.failed("invalid_args", ctx + "." + names[i] + " must be an integer.");
+            }
+            double d = ((Number) v).doubleValue();
+            if (!Double.isFinite(d) || d != Math.rint(d) || d < Integer.MIN_VALUE || d > Integer.MAX_VALUE) {
+                throw BridgeException.failed("invalid_args", ctx + "." + names[i] + " must be an integer.");
+            }
+            vals[i] = (int) d;
+        }
+        if (vals[2] < 1 || vals[3] < 1) throw BridgeException.failed("invalid_args", ctx + ".width and height must be positive.");
+        return vals;
+    }
+
+    /** Maps a region or point from window or screen space into screen pixels. */
+    private Rect regionToScreen(JSONObject p, JSONObject region, AccessibilityWindowInfo target)
+            throws BridgeException {
+        int[] v = parseRegion(region, "region", false);
+        String space = inputSpaceRead(p, target);
+        int x = v[0], y = v[1], w = v[2], h = v[3];
+        if ("window".equals(space)) {
+            if (x < 0 || y < 0) throw BridgeException.failed("out_of_bounds", "region is outside the window.");
+            Rect wb = new Rect();
+            target.getBoundsInScreen(wb);
+            if (x + w > wb.width() || y + h > wb.height()) {
+                throw BridgeException.failed("out_of_bounds",
+                        "region is outside the " + wb.width() + "x" + wb.height() + " window.");
+            }
+            return new Rect(wb.left + x, wb.top + y, wb.left + x + w, wb.top + y + h);
+        }
+        int[] size = screenSize();
+        if (x < 0 || y < 0 || x + w > size[0] || y + h > size[1]) {
+            throw BridgeException.failed("out_of_bounds", "region is outside the screen.");
+        }
+        Rect out = new Rect(x, y, x + w, y + h);
+        if (target != null) {
+            Rect wb = new Rect();
+            target.getBoundsInScreen(wb);
+            if (!wb.contains(out)) {
+                throw BridgeException.failed("out_of_bounds", "region is outside the requested window.");
+            }
+        }
+        return out;
+    }
+
+    private static String inputSpaceRead(JSONObject p, AccessibilityWindowInfo target) throws BridgeException {
+        String space = p == null || p.isNull("coord_space") ? (target != null ? "window" : "screen")
+                : p.optString("coord_space", "screen");
+        if (!"window".equals(space) && !"screen".equals(space)) {
+            throw BridgeException.failed("invalid_args", "coord_space must be screen or window.");
+        }
+        if ("window".equals(space) && target == null) {
+            throw BridgeException.failed("invalid_args", "coord_space \"window\" needs a window argument.");
+        }
+        return space;
+    }
+
+    /** Sample RGB colors without encoding a screenshot: points or a region grid. */
+    public JSONObject getPixels(JSONObject p) throws Exception {
+        rejectUnknownKeys(p, GET_PIXELS_KEYS, false, "phone_get_pixels", null);
+        AccessibilityWindowInfo target = targetWindow(p, false);
+        Object ptsRaw = p.opt("points");
+        Object regRaw = p.opt("region");
+        boolean hasPoints = ptsRaw instanceof JSONArray;
+        boolean hasRegion = regRaw instanceof JSONObject;
+        if (hasPoints == hasRegion) {
+            throw BridgeException.failed("invalid_args", "Provide either points or region, not both.");
+        }
+        if (p.has("points") && !p.isNull("points") && !hasPoints) {
+            throw BridgeException.failed("invalid_args", "points must be an array of {x, y} objects.");
+        }
+        if (p.has("region") && !p.isNull("region") && !hasRegion) {
+            throw BridgeException.failed("invalid_args", "region must be an object with x, y, width and height.");
+        }
+        int step = p.has("step") && !p.isNull("step") ? p.optInt("step", 0) : 0;
+        if (step < 0 || step > 200) throw BridgeException.failed("invalid_args", "step must be an integer from 1 to 200.");
+        int maxSamples = p.has("max_samples") && !p.isNull("max_samples") ? p.optInt("max_samples", 256) : 256;
+        if (maxSamples < 1 || maxSamples > PixelSampler.MAX_SAMPLES) {
+            throw BridgeException.failed("invalid_args", "max_samples must be an integer from 1 to 1024.");
+        }
+        boolean unique = p.optBoolean("unique", false);
+        String space = inputSpaceRead(p, target);
+        int[] size = screenSize();
+
+        ArrayList<PixelSampler.Point> points = new ArrayList<>();
+        if (hasPoints) {
+            JSONArray arr = (JSONArray) ptsRaw;
+            if (arr.length() < 1 || arr.length() > PixelSampler.MAX_POINTS) {
+                throw BridgeException.failed("invalid_args", "points must hold 1 to 64 {x, y} objects.");
+            }
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) throw BridgeException.failed("invalid_args", "points[" + i + "] must be an object with x and y.");
+                int x = (int) numberField(o, "x", "points[" + i + "].x");
+                int y = (int) numberField(o, "y", "points[" + i + "].y");
+                if ("window".equals(space)) {
+                    int[] mapped = windowPoint(target, x, y);
+                    points.add(new PixelSampler.Point(mapped[0], mapped[1]));
+                } else {
+                    if (x < 0 || y < 0 || x >= size[0] || y >= size[1]) {
+                        throw BridgeException.failed("out_of_bounds", "(" + x + "," + y + ") is outside the screen.");
+                    }
+                    if (target != null) {
+                        Rect wb = new Rect();
+                        target.getBoundsInScreen(wb);
+                        if (!wb.contains(x, y)) throw BridgeException.failed("out_of_bounds", "Point is outside the requested window.");
+                    }
+                    points.add(new PixelSampler.Point(x, y));
+                }
+            }
+        }
+        Rect region = hasRegion ? regionToScreen(p, (JSONObject) regRaw, target) : null;
+
+        guardScreen(false);
+        guardPixels();
+        Bitmap bmp = captureSoftwareFrame();
+        JSONObject out = new JSONObject();
+        try {
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            if (w != size[0] || h != size[1]) {
+                // Rotate/resize mismatch means the display changed mid-capture.
+                throw BridgeException.failed("screenshot_failed", "The captured frame does not match the screen size.");
+            }
+            int[] px = new int[w * h];
+            bmp.getPixels(px, 0, w, 0, 0, w, h);
+            if (target != null) out.put("window", windowInfoJson(target));
+            if (hasPoints) {
+                JSONArray colors = new JSONArray();
+                for (PixelSampler.Point pt : points) {
+                    int c = PixelSampler.sample(px, w, h, pt.x, pt.y);
+                    JSONObject o = new JSONObject();
+                    o.put("x", pt.x);
+                    o.put("y", pt.y);
+                    if (target != null) {
+                        Rect wb = new Rect();
+                        target.getBoundsInScreen(wb);
+                        o.put("window_x", pt.x - wb.left);
+                        o.put("window_y", pt.y - wb.top);
+                    }
+                    o.put("hex", PixelSampler.hex(c));
+                    o.put("r", (c >> 16) & 0xFF);
+                    o.put("g", (c >> 8) & 0xFF);
+                    o.put("b", c & 0xFF);
+                    o.put("a", (c >>> 24) & 0xFF);
+                    colors.put(o);
+                }
+                out.put("mode", "points");
+                out.put("colors", colors);
+            } else {
+                PixelSampler.Grid grid = PixelSampler.grid(px, w, h,
+                        region.left, region.top, region.width(), region.height(), step, maxSamples);
+                out.put("mode", "grid");
+                out.put("region", boundsJson(region));
+                if (target != null) {
+                    Rect wb = new Rect();
+                    target.getBoundsInScreen(wb);
+                    out.put("window_rect", new JSONArray().put(region.left - wb.left).put(region.top - wb.top)
+                            .put(region.width()).put(region.height()));
+                }
+                out.put("step", grid.step);
+                out.put("cols", grid.cols);
+                out.put("rows", grid.rows);
+                if (unique) {
+                    JSONArray hist = new JSONArray();
+                    for (PixelSampler.ColorCount cc : PixelSampler.histogram(grid.colors)) {
+                        hist.put(new JSONObject().put("hex", PixelSampler.hex(cc.argb)).put("count", cc.count));
+                    }
+                    out.put("colors", hist);
+                } else {
+                    JSONArray samples = new JSONArray();
+                    for (int c : grid.colors) samples.put(PixelSampler.hex(c));
+                    out.put("samples", samples);
+                }
+            }
+        } finally {
+            bmp.recycle();
+        }
+        recheckScreen();
+        guardPixels();
+        return out;
+    }
+
+    private static double numberField(JSONObject o, String key, String ctx) throws BridgeException {
+        Object v = o.opt(key);
+        if (!(v instanceof Number)) throw BridgeException.failed("invalid_args", ctx + " must be an integer.");
+        double d = ((Number) v).doubleValue();
+        if (!Double.isFinite(d) || d != Math.rint(d)) throw BridgeException.failed("invalid_args", ctx + " must be an integer.");
+        return d;
+    }
+
+    /** On-device lightweight OCR of a region or a named window. */
+    public JSONObject runOcr(JSONObject p) throws Exception {
+        rejectUnknownKeys(p, OCR_KEYS, false, "phone_ocr", null);
+        AccessibilityWindowInfo target = targetWindow(p, false);
+        Object regRaw = p.opt("region");
+        Rect region;
+        if (regRaw == null || p.isNull("region")) {
+            if (target != null) {
+                target.getBoundsInScreen(region = new Rect());
+            } else {
+                int[] size = screenSize();
+                region = new Rect(0, 0, size[0], size[1]);
+            }
+        } else if (regRaw instanceof JSONObject) {
+            region = regionToScreen(p, (JSONObject) regRaw, target);
+        } else {
+            throw BridgeException.failed("invalid_args", "region must be an object with x, y, width and height.");
+        }
+        long area = (long) region.width() * region.height();
+        if (area > OcrEngine.MAX_PIXELS) {
+            throw BridgeException.failed("region_too_large",
+                    "The OCR region is " + region.width() + "x" + region.height()
+                            + "; keep it under " + OcrEngine.MAX_PIXELS + " pixels (for example a window or a crop).");
+        }
+        guardScreen(false);
+        guardPixels();
+        Bitmap bmp = captureSoftwareFrame();
+        JSONObject out = new JSONObject();
+        try {
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            int rw = Math.min(region.width(), w - region.left);
+            int rh = Math.min(region.height(), h - region.top);
+            int[] px = new int[rw * rh];
+            bmp.getPixels(px, 0, rw, region.left, region.top, rw, rh);
+            OcrEngine.Result res = OcrEngine.recognize(px, rw, rh);
+            out.put("engine", OcrEngine.ENGINE);
+            out.put("languages", new JSONArray().put("latin"));
+            StringBuilder text = new StringBuilder();
+            JSONArray lines = new JSONArray();
+            for (OcrEngine.Line line : res.lines) {
+                if (text.length() > 0) text.append('\n');
+                text.append(line.text);
+                JSONObject lo = new JSONObject();
+                lo.put("text", line.text);
+                lo.put("bounds", new JSONArray()
+                        .put(region.left + line.left).put(region.top + line.top)
+                        .put(region.left + line.right).put(region.top + line.bottom));
+                lo.put("confidence", Math.round(line.confidence * 100) / 100.0);
+                lines.put(lo);
+            }
+            out.put("text", text.toString());
+            out.put("lines", lines);
+            out.put("confidence", Math.round(res.confidence * 100) / 100.0);
+            out.put("region", boundsJson(new Rect(region.left, region.top, region.left + rw, region.top + rh)));
+            if (target != null) out.put("window", windowInfoJson(target));
+        } finally {
+            bmp.recycle();
+        }
+        recheckScreen();
+        guardPixels();
+        return out;
+    }
+
     public JSONObject takeScreenshotBase64(JSONObject p) throws Exception {
         if (Build.VERSION.SDK_INT < 30) {
             throw BridgeException.failed("unsupported", "takeScreenshot requires Android 11+ (API 30)");
         }
-        Screenshot.ScreenContext ctx = screenContext();
-        Screenshot shot = Screenshot.create(ctx, p, lastScreenshotFor(p));
+        AccessibilityWindowInfo targetWin = targetWindow(p, false);
+        Screenshot.ScreenContext ctx = screenContextFor(targetWin);
+        Screenshot shot = Screenshot.create(ctx, prepareShotParams(p, targetWin), lastScreenshotFor(p));
         int quality = p.optInt("quality", 75);
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<JSONObject> outRef = new AtomicReference<>();
@@ -2589,9 +3373,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
         // A callback that arrives after the timeout must not replace the last delivered geometry.
         recheckScreen();
         guardPixels();
-        shot.checkContext(screenContext());
+        shot.checkContext(screenContextFor(targetWin));
+        if (targetWin != null && windowById(targetWin.getId()) == null) {
+            throw BridgeException.notSent("stale_screenshot", "The window closed since the screenshot.");
+        }
+        JSONObject out = outRef.get();
+        if (targetWin != null) out.put("window", windowInfoJson(targetWin));
         recordScreenshot(p, shot);
-        return outRef.get();
+        return out;
     }
 
     // ---------------------------------------------------------------- click
@@ -2631,27 +3420,40 @@ public class PhoneAccessibilityService extends AccessibilityService {
             throw BridgeException.notSent("invalid_args",
                     "Provide node_id, a selector (text, desc, hint, text_regex, res_id, class), or x and y.");
         }
+        AccessibilityWindowInfo targetWin = targetWindow(p, true);
         guardInput(false);
 
-        Snapshot before = snapshot();
+        Snapshot before = snapshotFor(targetWin);
         JSONObject out = new JSONObject();
 
         if (!byNode) {
             int tx = x;
             int ty = y;
-            Screenshot.ScreenContext ctx = screenContext();
-            Screenshot shot = Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx);
-            if (shot != null) {
-                int[] mapped = shot.map(x, y);
+            Screenshot.ScreenContext ctx = screenContextFor(targetWin);
+            String space = inputSpace(p, targetWin);
+            if ("window".equals(space)) {
+                if (hasValue(p, "screenshot_id")) {
+                    throw BridgeException.notSent("invalid_args",
+                            "screenshot_id requires coord_space \"screenshot\".");
+                }
+                int[] mapped = windowPoint(targetWin, x, y);
                 tx = mapped[0];
                 ty = mapped[1];
-            }
-            if (tx < 0 || ty < 0 || tx >= ctx.width || ty >= ctx.height) {
-                throw BridgeException.notSent("out_of_bounds",
-                        "(" + tx + "," + ty + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
+            } else {
+                Screenshot shot = Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx);
+                if (shot != null) {
+                    int[] mapped = shot.map(x, y);
+                    tx = mapped[0];
+                    ty = mapped[1];
+                }
+                if (tx < 0 || ty < 0 || tx >= ctx.width || ty >= ctx.height) {
+                    throw BridgeException.notSent("out_of_bounds",
+                            "(" + tx + "," + ty + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
+                }
+                requireInsideWindow(targetWin, tx, ty);
             }
             aimCursor(tx, ty, waitCursor(settleMode));
-            rejectIfCovered(tx, ty, -1, true);
+            rejectIfCovered(tx, ty, targetWin != null ? targetWin.getId() : -1, true);
             if (doubleClick) {
                 cursorPress(tx, ty, DOUBLE_TAP_TOTAL_MS);
                 requireCompleted(doubleTap(tx, ty));
@@ -2671,6 +3473,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo target = nodeId != null
                 ? resolveNode(nodeId)
                 : resolveSelector(sel, longClick, false, p);
+        if (targetWin != null && target.getWindowId() != targetWin.getId()) {
+            throw BridgeException.notSent("invalid_args", "node_id is not in the requested window.");
+        }
         if (!target.isEnabled()) {
             throw BridgeException.notSent("node_disabled", "The target is disabled.").withScreen();
         }
@@ -3112,7 +3917,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     return typeDirect(p, editor, root.getWindowId(), text, append, submit, deadline, settleMode);
                 }
                 JSONObject screen = captureScreen(p);
-                for (AccessibilityNodeInfo e : editables) candidates.put(candidateJson(e, null));
+                for (AccessibilityNodeInfo e : editables) candidates.put(candidateJson(e, null, current));
                 String hint = "Tap the intended field and check the keyboard and app before typing.";
                 if (!editables.isEmpty()) {
                     hint = "Use a candidate's node_id only if it is the intended field. Otherwise tap the intended field.";
@@ -3597,12 +4402,16 @@ public class PhoneAccessibilityService extends AccessibilityService {
         Integer maxScrollsOpt = strictInt(p, "max_scrolls", true);
         int maxScrolls = Math.max(1, Math.min(maxScrollsOpt == null ? 8 : maxScrollsOpt, 25));
         Integer nodeId = strictInt(p, "node_id", true);
+        AccessibilityWindowInfo targetWin = targetWindow(p, true);
         guardInput(false);
 
-        AccessibilityNodeInfo root = getActiveRoot();
+        AccessibilityNodeInfo root = targetWin != null ? windowRoot(targetWin) : getActiveRoot();
         AccessibilityNodeInfo node;
         if (nodeId != null) {
             node = resolveNode(nodeId);
+            if (targetWin != null && node.getWindowId() != targetWin.getId()) {
+                throw BridgeException.notSent("invalid_args", "node_id is not in the requested window.");
+            }
             if (!node.isScrollable()) {
                 throw BridgeException.notSent("not_scrollable", "node_id " + nodeId + " is not scrollable.")
                         .withScreen();
@@ -3611,7 +4420,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             node = pickScrollable(root, dir);
         }
 
-        Snapshot before = snapshot();
+        Snapshot before = snapshotFor(targetWin);
         JSONObject out = new JSONObject();
         long loopEnd = Math.min(now() + SCROLL_LOOP_BUDGET_MS, deadline - TREE_RESERVE_MS);
         long at = now();
@@ -3672,7 +4481,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             }
             settleScrollStep(at, settleMode, untilText != null);
             settledAfterScroll = true;
-            root = getActiveRoot();
+            root = currentRoot(p, true);
             Scan after = scan(root, untilText, exact);
             if (untilText != null && after.match != null) {
                 seen = after;
@@ -3688,7 +4497,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     if (untilText == null) break;
                     // A 60ms loop step may precede the next frame's scroll update; confirm once before declaring reached_end.
                     settleLayout(at, SCROLL_SETTLE_QUIET_MS, SCROLL_SETTLE_CHURN_MS, SCROLL_SETTLE_MAX_MS, true);
-                    root = getActiveRoot();
+                    root = currentRoot(p, true);
                     after = scan(root, untilText, exact);
                     if (after.match != null) {
                         seen = after;
@@ -3738,7 +4547,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
             // The match needs an id from a live generation to be clickable.
             captureScreen(p);
         }
-        if (match != null && match.refresh()) out.put("match", matchJson(match, matched));
+        if (match != null && match.refresh()) {
+            Generation gOut = targetWin != null ? scopedCurrent.get(targetWin.getId()) : current;
+            out.put("match", matchJson(match, matched, gOut));
+        }
         return out;
     }
 
@@ -4399,25 +5211,37 @@ public class PhoneAccessibilityService extends AccessibilityService {
         Integer durOpt = strictInt(p, "duration_ms", true);
         int duration = Math.max(50, Math.min(durOpt == null ? 300 : durOpt, 3000));
         guardInput(true);
-        Screenshot.ScreenContext ctx = screenContext();
-        Screenshot shot = Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx);
-        if (shot != null) {
-            int[] start = shot.map(x1, y1);
-            int[] end = shot.map(x2, y2);
-            x1 = start[0];
-            y1 = start[1];
-            x2 = end[0];
-            y2 = end[1];
-        }
-        for (int[] pt : new int[][] {{x1, y1}, {x2, y2}}) {
-            if (pt[0] < 0 || pt[1] < 0 || pt[0] >= ctx.width || pt[1] >= ctx.height) {
-                throw BridgeException.notSent("out_of_bounds", "(" + pt[0] + "," + pt[1]
-                        + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
+        AccessibilityWindowInfo targetWin = targetWindow(p, true);
+        Screenshot.ScreenContext ctx = screenContextFor(targetWin);
+        String space = inputSpace(p, targetWin);
+        if ("window".equals(space)) {
+            if (hasValue(p, "screenshot_id")) {
+                throw BridgeException.notSent("invalid_args", "screenshot_id requires coord_space \"screenshot\".");
+            }
+            int[] a = windowPoint(targetWin, x1, y1);
+            int[] b = windowPoint(targetWin, x2, y2);
+            x1 = a[0]; y1 = a[1]; x2 = b[0]; y2 = b[1];
+        } else {
+            Screenshot shot = Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx);
+            if (shot != null) {
+                int[] start = shot.map(x1, y1);
+                int[] end = shot.map(x2, y2);
+                x1 = start[0];
+                y1 = start[1];
+                x2 = end[0];
+                y2 = end[1];
+            }
+            for (int[] pt : new int[][] {{x1, y1}, {x2, y2}}) {
+                if (pt[0] < 0 || pt[1] < 0 || pt[0] >= ctx.width || pt[1] >= ctx.height) {
+                    throw BridgeException.notSent("out_of_bounds", "(" + pt[0] + "," + pt[1]
+                            + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
+                }
+                requireInsideWindow(targetWin, pt[0], pt[1]);
             }
         }
         aimCursor(x1, y1, waitCursor(settleMode));
-        rejectIfCovered(x1, y1, -1, false);
-        Snapshot before = snapshot();
+        rejectIfCovered(x1, y1, targetWin != null ? targetWin.getId() : -1, false);
+        Snapshot before = snapshotFor(targetWin);
         cursorDrag(x1, y1, x2, y2, duration);
         long at = now();
         requireCompleted(swipe(x1, y1, x2, y2, duration));
@@ -4503,15 +5327,23 @@ public class PhoneAccessibilityService extends AccessibilityService {
         int holdMs = optBoundedInt(p, "hold_ms", 500, 0, 3000);
         int durationMs = optBoundedInt(p, "duration_ms", 500, 50, 5000);
         guardInput(false);
-
-        Screenshot.ScreenContext ctx = screenContext();
-        Screenshot shot = usesCoords ? Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx) : null;
+        AccessibilityWindowInfo targetWin = targetWindow(p, true);
+        Screenshot.ScreenContext ctx = screenContextFor(targetWin);
+        String space = usesCoords ? inputSpace(p, targetWin) : null;
+        if (usesCoords && "window".equals(space) && hasValue(p, "screenshot_id")) {
+            throw BridgeException.notSent("invalid_args", "screenshot_id requires coord_space \"screenshot\".");
+        }
+        Screenshot shot = usesCoords && !"window".equals(space)
+                ? Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx) : null;
 
         int sx, sy, fromWinId = -1;
         if (fromByNode) {
             AccessibilityNodeInfo fromNode = fromNodeId != null
                     ? resolveNode(fromNodeId)
                     : resolveSelector(fromSel, false, false, p);
+            if (targetWin != null && fromNode.getWindowId() != targetWin.getId()) {
+                throw BridgeException.notSent("invalid_args", "node_id is not in the requested window.");
+            }
             if (!fromNode.isEnabled()) {
                 throw BridgeException.notSent("node_disabled", "The drag start target is disabled.").withScreen();
             }
@@ -4523,7 +5355,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
             sy = r.centerY();
             fromWinId = fromNode.getWindowId();
         } else {
-            if (shot != null) {
+            if ("window".equals(space)) {
+                int[] mapped = windowPoint(targetWin, x1, y1);
+                sx = mapped[0];
+                sy = mapped[1];
+            } else if (shot != null) {
                 int[] mapped = shot.map(x1, y1);
                 sx = mapped[0];
                 sy = mapped[1];
@@ -4535,6 +5371,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 throw BridgeException.notSent("out_of_bounds",
                         "(" + sx + "," + sy + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
             }
+            requireInsideWindow(targetWin, sx, sy);
+            if (targetWin != null) fromWinId = targetWin.getId();
         }
 
         int ex, ey, toWinId = -1;
@@ -4542,6 +5380,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
             AccessibilityNodeInfo toNode = toNodeId != null
                     ? resolveNode(toNodeId)
                     : resolveSelector(toSel, false, false, p);
+            if (targetWin != null && toNode.getWindowId() != targetWin.getId()) {
+                throw BridgeException.notSent("invalid_args", "node_id is not in the requested window.");
+            }
             Rect r = visibleBounds(toNode);
             if (r == null) {
                 throw BridgeException.notSent("not_visible", "The drag end target is off screen.").withScreen();
@@ -4550,7 +5391,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
             ey = r.centerY();
             toWinId = toNode.getWindowId();
         } else {
-            if (shot != null) {
+            if ("window".equals(space)) {
+                int[] mapped = windowPoint(targetWin, x2, y2);
+                ex = mapped[0];
+                ey = mapped[1];
+            } else if (shot != null) {
                 int[] mapped = shot.map(x2, y2);
                 ex = mapped[0];
                 ey = mapped[1];
@@ -4562,6 +5407,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 throw BridgeException.notSent("out_of_bounds",
                         "(" + ex + "," + ey + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
             }
+            requireInsideWindow(targetWin, ex, ey);
+            if (targetWin != null) toWinId = targetWin.getId();
         }
 
         if (sx == ex && sy == ey) {
@@ -4572,7 +5419,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         aimCursor(sx, sy, waitCursor(settleMode));
         rejectIfCovered(sx, sy, fromWinId, false);
         rejectIfCovered(ex, ey, toWinId, false);
-        Snapshot before = snapshot();
+        Snapshot before = snapshotFor(targetWin);
         dragGesture(sx, sy, ex, ey, toWinId, holdMs, durationMs);
 
         JSONObject out = new JSONObject();
@@ -4614,18 +5461,26 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     "Use coord_space and screenshot_id only with center_x and center_y.");
         }
         guardInput(false);
-
-        Screenshot.ScreenContext ctx = screenContext();
+        AccessibilityWindowInfo targetWin = targetWindow(p, true);
+        Screenshot.ScreenContext ctx = screenContextFor(targetWin);
         Rect usable = new Rect(0, 0, ctx.width, ctx.height);
+        if (targetWin != null) {
+            Rect wb = new Rect();
+            targetWin.getBoundsInScreen(wb);
+            usable.set(wb);
+        }
         Rect ime = imeBounds(windowsSafe());
         if (ime != null && Rect.intersects(usable, ime)) {
             if (ime.top > usable.top) usable.bottom = Math.min(usable.bottom, ime.top);
             else usable.setEmpty();
         }
 
-        int cx, cy, winId = -1;
+        int cx, cy, winId = targetWin != null ? targetWin.getId() : -1;
         if (nodeId != null) {
             AccessibilityNodeInfo node = resolveNode(nodeId);
+            if (targetWin != null && node.getWindowId() != targetWin.getId()) {
+                throw BridgeException.notSent("invalid_args", "node_id is not in the requested window.");
+            }
             Rect r = visibleBounds(node);
             if (r == null || !r.intersect(usable) || r.width() < 40 || r.height() < 40) {
                 throw BridgeException.notSent("no_pinch_area",
@@ -4636,18 +5491,29 @@ public class PhoneAccessibilityService extends AccessibilityService {
             cy = usable.centerY();
             winId = node.getWindowId();
         } else if (hasCenter) {
-            Screenshot shot = Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx);
-            if (shot != null) {
-                int[] mapped = shot.map(centerX, centerY);
+            String space = inputSpace(p, targetWin);
+            if ("window".equals(space)) {
+                if (hasValue(p, "screenshot_id")) {
+                    throw BridgeException.notSent("invalid_args", "screenshot_id requires coord_space \"screenshot\".");
+                }
+                int[] mapped = windowPoint(targetWin, centerX, centerY);
                 cx = mapped[0];
                 cy = mapped[1];
             } else {
-                cx = centerX;
-                cy = centerY;
-            }
-            if (cx < 0 || cy < 0 || cx >= ctx.width || cy >= ctx.height) {
-                throw BridgeException.notSent("out_of_bounds",
-                        "(" + cx + "," + cy + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
+                Screenshot shot = Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx);
+                if (shot != null) {
+                    int[] mapped = shot.map(centerX, centerY);
+                    cx = mapped[0];
+                    cy = mapped[1];
+                } else {
+                    cx = centerX;
+                    cy = centerY;
+                }
+                if (cx < 0 || cy < 0 || cx >= ctx.width || cy >= ctx.height) {
+                    throw BridgeException.notSent("out_of_bounds",
+                            "(" + cx + "," + cy + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
+                }
+                requireInsideWindow(targetWin, cx, cy);
             }
         } else {
             if (usable.width() < 80 || usable.height() < 80) {
@@ -4689,7 +5555,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         for (int[] pt : new int[][] {{f1x1, f1y1}, {f1x2, f1y2}, {f2x1, f2y1}, {f2x2, f2y2}}) {
             rejectIfCovered(pt[0], pt[1], winId, false);
         }
-        Snapshot before = snapshot();
+        Snapshot before = snapshotFor(targetWin);
         cursorPress(cx, cy, durationMs);
         requireCompleted(pinchGesture(f1x1, f1y1, f1x2, f1y2, f2x1, f2y1, f2x2, f2y2, durationMs));
 
@@ -5140,6 +6006,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         String textGone = optQuery(p, "text_gone", false);
         String pkg = optStr(p, "package");
         boolean exact = p.optBoolean("exact", false);
+        boolean gone = p.optBoolean("gone", false);
         // With a selector key, text joins the selector (it matches the way
         // phone_click's does); without one, text keeps its plain meaning.
         boolean selectorMode = false;
@@ -5153,6 +6020,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (text == null && textGone == null && pkg == null && sel == null) {
             throw BridgeException.failed("invalid_args",
                     "Provide text, text_gone, package or a selector (desc, hint, text_regex, res_id, class, within).");
+        }
+        if (gone && sel == null && text == null) {
+            throw BridgeException.failed("invalid_args", "gone needs text or a selector key.");
+        }
+        if (gone && textGone != null) {
+            throw BridgeException.failed("invalid_args", "Use either gone or text_gone, not both.");
         }
         // Input fields count only when a key can name one: a search box
         // holding the query is not the result being waited for.
@@ -5168,16 +6041,24 @@ public class PhoneAccessibilityService extends AccessibilityService {
             // A wait can outlast the app it started in; matching text inside a
             // protected app would leak its screen one guess at a time.
             guardScreen(false);
-            AccessibilityNodeInfo root = getActiveRoot();
+            AccessibilityWindowInfo target = targetWindow(p, false);
+            AccessibilityNodeInfo root = target != null ? windowRoot(target) : getActiveRoot();
             boolean ok = true;
             Scan s = null;
-            if (pkg != null && !pkg.equals(foregroundPackage())) ok = false;
+            if (pkg != null && target == null && !pkg.equals(foregroundPackage())) ok = false;
+            boolean present = false;
             if (ok && sel != null) {
                 s = selectorScan(root, sel, exact, fieldsCount);
-                if (s.match == null) ok = false;
+                present = s.match != null;
             } else if (ok && text != null) {
                 s = scan(root, text, exact);
-                if (s.match == null) ok = false;
+                present = s.match != null;
+            }
+            if (gone) {
+                if (present) ok = false;
+                s = null;
+            } else if ((sel != null || text != null) && !present) {
+                ok = false;
             }
             if (ok && textGone != null && scan(root, textGone, exact).match != null) ok = false;
             if (ok) {
@@ -5205,8 +6086,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
             captureScreen(p);
         }
         if (hit != null && hit.match != null && hit.match.refresh()) {
-            out.put("match", matchJson(hit.match, hit.matched));
+            AccessibilityWindowInfo tw = targetWindow(p, false);
+            Generation gOut = tw != null ? scopedCurrent.get(tw.getId()) : current;
+            out.put("match", matchJson(hit.match, hit.matched, gOut));
         }
+        if (gone) out.put("gone", matched);
         return out;
     }
 

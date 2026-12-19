@@ -39,7 +39,7 @@ final class RpcDispatcher {
             "reply_notification", "read_list", "update"));
     private static final Set<String> OVERLAY_ACTIONS = new HashSet<>(Arrays.asList(
             "get_tree", "screenshot", "wait", "click", "type", "clipboard", "scroll", "drag", "pinch", "key", "global_action",
-            "open_app", "open_url", "read_list", "update"));
+            "open_app", "open_url", "read_list", "update", "get_pixels", "ocr"));
 
     /** Actions that capture or touch whatever is on screen right now. */
     private static final Set<String> SCREEN_INPUTS = new HashSet<>(Arrays.asList(
@@ -73,8 +73,7 @@ final class RpcDispatcher {
      * queueing, because two agents driving the same screen would each act on a
      * tree the other has already changed.
      */
-    private static final ReentrantLock inputLock = new ReentrantLock();
-    private static volatile String busyWith = "";
+    private static final InputLocks inputLocks = new InputLocks();
     /** The client whose call last used the screen; the display hold and the indicator are that one's. */
     private static volatile String screenCaller = "";
 
@@ -128,12 +127,37 @@ final class RpcDispatcher {
             return result;
         }
 
-        if (!inputLock.tryLock()) {
-            return BridgeException.notSent("busy",
-                    "Another input (phone_" + busyWith + ") is still running on the phone.").toJson(true);
+        // A window-scoped input takes only that window's lock, so an agent in
+        // the other half of a split screen can act at the same time.
+        int windowId = -1;
+        PhoneAccessibilityService service = PhoneAccessibilityService.instance;
+        if (service != null && p != null && PhoneAccessibilityService.hasWindowParam(p)) {
+            try {
+                windowId = service.windowIdForInput(p);
+            } catch (BridgeException e) {
+                return failure(e, p, true);
+            }
+        }
+        String lockOwner = p == null ? "" : p.optString(PARAM_CALLER_ID, "");
+        InputLocks.Result lockRes = windowId >= 0
+                ? inputLocks.tryWindow(windowId, action, lockOwner)
+                : inputLocks.tryGlobal(action, lockOwner);
+        if (!lockRes.ok) {
+            String msg = lockRes.busyWindowId != null
+                    ? "Another input (phone_" + lockRes.busyWith + ") is still running in window "
+                            + lockRes.busyWindowId + "."
+                    : "Another input (phone_" + lockRes.busyWith + ") is still running on the phone.";
+            JSONObject busy = BridgeException.notSent("busy", msg).toJson(true);
+            if (lockRes.busyWindowId != null) {
+                try {
+                    busy.put("window_id", lockRes.busyWindowId);
+                } catch (Exception ignored) {
+                }
+            }
+            return busy;
         }
         if (Updater.installing()) {
-            inputLock.unlock();
+            releaseInputLock(windowId);
             return BridgeException.notSent(UpdateRules.RUNNING,
                     "DroidPod is installing an update and is about to restart.").toJson(true);
         }
@@ -142,11 +166,10 @@ final class RpcDispatcher {
         boolean overlayStarted = false;
         boolean provisional = false;
         try {
-            busyWith = action;
             if (showOverlay) screenCaller = p.optString(PARAM_CALLER_ID, "");
             // Node ids from before this input are no longer added to by a find.
-            PhoneAccessibilityService service = PhoneAccessibilityService.instance;
-            if (service != null) service.noteInput();
+            // A window-scoped input only invalidates that window's trees.
+            if (service != null) service.noteInput(windowId);
             overlayStarted = startOverlay(ax, callerName, action);
             if (hold != null && overlayStarted) provisional = hold.begin(ticket, leaseTtlMs);
             try {
@@ -169,8 +192,7 @@ final class RpcDispatcher {
                     hold.checkWindow(null);
                 }
             }
-            busyWith = "";
-            inputLock.unlock();
+            releaseInputLock(windowId);
         }
         if (overlayStarted) finishOverlay(ax, result, leaseTtlMs);
         journalEnd(entry, result);
@@ -225,12 +247,12 @@ final class RpcDispatcher {
      * the ones after it are turned away.
      */
     static void betweenInputs(Runnable r) {
-        inputLock.lock();
-        try {
-            r.run();
-        } finally {
-            inputLock.unlock();
-        }
+        inputLocks.betweenInputs(r);
+    }
+
+    private static void releaseInputLock(int windowId) {
+        if (windowId >= 0) inputLocks.releaseWindow(windowId);
+        else inputLocks.releaseGlobal();
     }
 
     private static JournalEntry journalBegin(String action, JSONObject p) {
@@ -409,7 +431,17 @@ final class RpcDispatcher {
             out.put("sensitive_app_active", ax != null
                     ? ax.sensitiveOnScreen() != null
                     : guard && Prefs.sensitiveApps(ctx).covers(PhoneAccessibilityService.lastPackage));
-            if (inputLock.isLocked()) out.put("busy_with", "phone_" + busyWith);
+            if (inputLocks.isBusy()) out.put("busy_with", "phone_" + inputLocks.busyWith());
+            java.util.List<InputLocks.Active> activeInputs = inputLocks.active();
+            if (!activeInputs.isEmpty()) {
+                JSONArray act = new JSONArray();
+                for (InputLocks.Active a : activeInputs) {
+                    JSONObject o = new JSONObject().put("tool", "phone_" + a.tool);
+                    if (a.windowId != null) o.put("window_id", a.windowId);
+                    act.put(o);
+                }
+                out.put("active_inputs", act);
+            }
 
             JSONArray issues = collectStatusIssues(accessibilityEnabled, notifListenerEnabled,
                     notifListenerGranted, batteryOptIgnored, postNotifsGranted);
@@ -468,16 +500,15 @@ final class RpcDispatcher {
             PhoneAccessibilityService.rejectUnknownKeys(p, RELEASE_KEYS, false, "phone_release", null);
             // An input goes on when the client that sent it hangs up, and the
             // screen is not free before it has ended.
-            if (!inputLock.tryLock()) {
+            if (inputLocks.isBusy()) {
                 throw BridgeException.failed("busy",
-                        "An input (phone_" + busyWith + ") is still running on the phone.");
+                        "An input (phone_" + inputLocks.busyWith() + ") is still running on the phone.");
             }
-            try {
+            final String callerId = p.optString(PARAM_CALLER_ID, "");
+            inputLocks.betweenInputs(() -> {
                 // This can arrive late, when another client is using the screen already.
-                if (ax != null && screenCaller.equals(p.optString(PARAM_CALLER_ID, ""))) ax.endControl();
-            } finally {
-                inputLock.unlock();
-            }
+                if (ax != null && screenCaller.equals(callerId)) ax.endControl();
+            });
             return new JSONObject().put("released", true);
         }
 
@@ -519,7 +550,8 @@ final class RpcDispatcher {
 
         // Reading the tree of DroidPod's own screen is allowed (the pairing code
         // is redacted); capturing its pixels or operating it is not.
-        boolean readsTree = "get_tree".equals(action) || "wait".equals(action) || "find".equals(action);
+        boolean readsTree = "get_tree".equals(action) || "wait".equals(action) || "find".equals(action)
+                || "get_pixels".equals(action) || "ocr".equals(action);
         if (readsTree || SCREEN_INPUTS.contains(action)) {
             ax.guardScreen(!readsTree);
         }
@@ -529,6 +561,12 @@ final class RpcDispatcher {
         }
         if ("find".equals(action)) {
             return ax.find(p);
+        }
+        if ("get_pixels".equals(action)) {
+            return ax.getPixels(p);
+        }
+        if ("ocr".equals(action)) {
+            return ax.runOcr(p);
         }
         if ("screenshot".equals(action)) {
             ax.guardPixels();

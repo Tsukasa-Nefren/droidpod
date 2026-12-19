@@ -121,6 +121,8 @@ func (a *App) handleScriptTool(ctx context.Context, id any, name string, args ma
 		return a.toolRunScript(ctx, id, args, caller, hasCaller, control)
 	case "phone_scripts":
 		return a.toolScripts(ctx, id, args, caller, control)
+	case "phone_lock":
+		return a.toolLock(ctx, id, args, caller, hasCaller, control)
 	}
 	return scriptArgError(id, "unknown script tool")
 }
@@ -217,7 +219,7 @@ func (a *App) toolScript(ctx context.Context, id any, args map[string]any, calle
 	}
 	// The one-time approval is used only once the screen is ours: a busy
 	// answer leaves it for the retry.
-	return a.execScript(ctx, id, "", code, sargs, scriptTimeout(args), caller, hasCaller, control, func() map[string]any {
+	return a.execScript(ctx, id, "", code, sargs, scriptTimeout(args), caller, hasCaller, control, scopeFromArgs(args), args["window"], func() map[string]any {
 		if needApproval && !a.consumeApproval(approvalID, req) {
 			return blocked()
 		}
@@ -260,7 +262,7 @@ func (a *App) toolRunScript(ctx context.Context, id any, args map[string]any, ca
 	if code != "" && !(hasCaller && a.approvalUsable(approvalID, req)) {
 		return a.blockedScript(id, code, msg, required, req, approvalID)
 	}
-	return a.execScript(ctx, id, name, saved.Code, sargs, scriptTimeout(args), caller, hasCaller, control, func() map[string]any {
+	return a.execScript(ctx, id, name, saved.Code, sargs, scriptTimeout(args), caller, hasCaller, control, scopeFromArgs(args), args["window"], func() map[string]any {
 		// Only once the screen is ours: a busy answer neither uses the
 		// one-time approval nor counts as a run.
 		if code != "" && !a.consumeApproval(approvalID, req) {
@@ -275,7 +277,7 @@ func (a *App) toolRunScript(ctx context.Context, id any, args map[string]any, ca
 // no other client's input lands between two of its steps. admit runs once
 // the lease is held and may still refuse (it is where a one-time approval is
 // used). Revoke All, or Revoke on the caller, stops the run where it stands.
-func (a *App) execScript(ctx context.Context, id any, name, code string, sargs map[string]any, timeout time.Duration, caller rpcCaller, hasCaller, control bool, admit func() map[string]any) map[string]any {
+func (a *App) execScript(ctx context.Context, id any, name, code string, sargs map[string]any, timeout time.Duration, caller rpcCaller, hasCaller, control bool, scope string, window any, admit func() map[string]any) map[string]any {
 	ctx, untrack := a.trackRun(ctx, caller.ClientID)
 	defer untrack()
 	if a.callerRevoked(caller) {
@@ -295,7 +297,7 @@ func (a *App) execScript(ctx context.Context, id any, name, code string, sargs m
 		if control {
 			use = screenControl
 		}
-		release, ttl, conflict := a.lease.acquire(caller, tool, use)
+		release, ttl, conflict := a.lease.acquireScope(caller, tool, use, scope)
 		if conflict != nil {
 			return leaseBusyResult(id, true, conflict)
 		}
@@ -308,7 +310,7 @@ func (a *App) execScript(ctx context.Context, id any, name, code string, sargs m
 		}
 	}
 	res := a.runScript(ctx, scriptOptions{
-		Code: code, Args: sargs, Timeout: timeout, Caller: caller,
+		Code: code, Args: sargs, Timeout: timeout, Caller: caller, Window: window,
 		Control: control, LeaseTTLMs: leaseTTLMs,
 	})
 	code2, _ := res["error_code"].(string)
@@ -320,6 +322,57 @@ func (a *App) execScript(ctx context.Context, id any, name, code string, sargs m
 		res["name"] = name
 	}
 	return scriptToolResult(id, res)
+}
+
+// toolLock implements phone_lock: a named session lock on the whole screen or
+// one window of a split screen.
+func (a *App) toolLock(ctx context.Context, id any, args map[string]any, caller rpcCaller, hasCaller, control bool) map[string]any {
+	action := optString(args, "action")
+	if hasCaller && !control {
+		return errorResult(id, true, &phoneError{outcomeNotSent, "insufficient_scope",
+			"this connection was approved for " + scopeRead + " only, so it cannot " + action + " a phone lock"})
+	}
+	if action != "status" && a.callerRevoked(caller) {
+		return errorResult(id, true, &phoneError{outcomeNotSent, "revoked", errAccessRevoked.Error()})
+	}
+	if a.lease == nil {
+		return scriptToolResult(id, map[string]any{"locks": []any{}, "leased": false})
+	}
+	scope := scopeFromArgs(args)
+	switch action {
+	case "status":
+		locks := a.lease.locksSnapshot(caller.ClientID)
+		m := map[string]any{"locks": locks, "scope": scopeLabel(scope)}
+		for _, entry := range locks {
+			if entry["kind"] == "session" && entry["scope"] == scopeLabel(scope) && entry["mine"] == true {
+				m["held"] = entry
+			}
+		}
+		return scriptToolResult(id, m)
+	case "acquire":
+		ttl := time.Duration(0)
+		if v, ok := asInt64(args["ttl_ms"]); ok {
+			ttl = time.Duration(v) * time.Millisecond
+		}
+		label := strings.TrimSpace(optString(args, "label"))
+		info, conflict := a.lease.acquireSessionLock(caller, scope, label, ttl)
+		if conflict != nil {
+			return leaseBusyResult(id, true, conflict)
+		}
+		m := map[string]any{"locked": true}
+		for k, v := range info {
+			m[k] = v
+		}
+		return scriptToolResult(id, m)
+	case "release":
+		released, reason := a.lease.releaseSessionLock(caller, scope)
+		m := map[string]any{"released": released, "scope": scopeLabel(scope)}
+		if !released {
+			m["reason"] = reason
+		}
+		return scriptToolResult(id, m)
+	}
+	return scriptArgError(id, "action must be acquire, release or status.")
 }
 
 func (a *App) toolScripts(ctx context.Context, id any, args map[string]any, caller rpcCaller, control bool) map[string]any {

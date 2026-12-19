@@ -294,20 +294,18 @@ public class BridgeDispatchTest {
         log.effects();
 
         log.title("another input is still running");
-        Lock inputLock = ReflectionHelpers.getStaticField(RpcDispatcher.class, "inputLock");
+        InputLocks inputLock = ReflectionHelpers.getStaticField(RpcDispatcher.class, "inputLocks");
         CountDownLatch locked = new CountDownLatch(1);
         CountDownLatch finish = new CountDownLatch(1);
         Thread other = new Thread(() -> {
-            inputLock.lock();
+            inputLock.tryGlobal("scroll", "test");
             try {
-                ReflectionHelpers.setStaticField(RpcDispatcher.class, "busyWith", "scroll");
                 locked.countDown();
                 finish.await();
             } catch (InterruptedException e) {
                 // The test is over.
             } finally {
-                ReflectionHelpers.setStaticField(RpcDispatcher.class, "busyWith", "");
-                inputLock.unlock();
+                inputLock.releaseGlobal();
             }
         });
         other.start();

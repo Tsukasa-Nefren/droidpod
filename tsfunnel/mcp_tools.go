@@ -40,12 +40,15 @@ var toolActions = map[string]toolSpec{
 	"phone_release":            {"release", false, screenNone, false},
 	"phone_reply_notification": {"reply_notification", true, screenNone, false},
 	"phone_read_list":          {"read_list", true, screenControl, false},
+	"phone_get_pixels":         {"get_pixels", false, screenRead, false},
+	"phone_ocr":                {"ocr", false, screenRead, false},
 	// Touches no screen itself, but ends with a restart: whoever is using the
 	// phone holds the lease and keeps others from pulling it away.
 	"phone_update":     {"update", true, screenControl, false},
 	"phone_script":     {"", false, screenControl, true},
 	"phone_run_script": {"", false, screenControl, true},
 	"phone_scripts":    {"", false, screenNone, true},
+	"phone_lock":       {"", true, screenNone, true},
 }
 
 // readOnlyTools is the tool list for a token without the control scope.
@@ -84,6 +87,19 @@ func enumProp(desc string, values ...string) map[string]any {
 
 var screenshotIDProp = prop("string", "JPEG id (requires coord_space:\"screenshot\").")
 var returnTreeProp = prop("boolean", "Default true.")
+
+// windowProp picks one window of a split screen (or any non-active window).
+var windowProp = map[string]any{
+	"description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+	"type":        []string{"integer", "string", "object"},
+	"properties": map[string]any{
+		"id":      map[string]any{"type": "integer", "minimum": 0},
+		"slot":    map[string]any{"type": "string", "enum": []string{"full", "left", "right", "top", "bottom", "floating"}},
+		"package": map[string]any{"type": "string"},
+	},
+}
+
+var coordSpaceWithWindow = enumProp("Default window when window is set, else screen.", "screen", "window", "screenshot")
 var settleProp = enumProp("Settle wait: normal (default), fast, or none.", "normal", "fast", "none")
 var returnScreenshotProp = prop("boolean", "Attach full-screen JPEG after sent action (Android 11+). Never repeat action on screenshot_error.")
 
@@ -126,12 +142,14 @@ var mcpTools = []map[string]any{
 			"only_interactive": prop("boolean", "Default true."),
 			"max_nodes":        prop("integer", "Default 120 (10-300)."),
 			"settle":           settleProp,
+			"window":           windowProp,
 		}),
 	},
 	{
 		"name":        "phone_screenshot",
-		"description": "Visual fallback JPEG (canvas/WebView). Optional grid, centered zoom (center_x/center_y/zoom), or crop (not both). Reuse screenshot_id with coord_space:\"screenshot\" (invalidated on size/orientation/app/window change).",
+		"description": "Visual fallback JPEG (canvas/WebView). Optional grid, centered zoom (center_x/center_y/zoom), or crop (not both). With window, defaults to that window's crop and window-relative coordinates. Reuse screenshot_id with coord_space:\"screenshot\" (invalidated on size/orientation/app/window change).",
 		"inputSchema": schema(nil, map[string]any{
+			"window":        windowProp,
 			"max_width":     prop("integer", "Default 720 (240-1080)."),
 			"quality":       prop("integer", "30-95 (default 75)."),
 			"grid":          prop("boolean", "Image-pixel grid."),
@@ -139,7 +157,7 @@ var mcpTools = []map[string]any{
 			"center_x":      prop("integer", "Zoom center X."),
 			"center_y":      prop("integer", "Zoom center Y."),
 			"zoom":          map[string]any{"type": "number", "minimum": 1, "maximum": 16},
-			"coord_space":   enumProp("Default screen.", "screen", "screenshot"),
+			"coord_space":   enumProp("Default window when window is set, else screen.", "screen", "window", "screenshot"),
 			"screenshot_id": screenshotIDProp,
 			"crop": map[string]any{
 				"type":     "object",
@@ -149,7 +167,7 @@ var mcpTools = []map[string]any{
 					"y":             map[string]any{"type": "integer", "minimum": 0},
 					"width":         map[string]any{"type": "integer", "minimum": 1},
 					"height":        map[string]any{"type": "integer", "minimum": 1},
-					"coord_space":   enumProp("Default screen.", "screen", "screenshot"),
+					"coord_space":   enumProp("Default window when window is set, else screen.", "screen", "window", "screenshot"),
 					"screenshot_id": screenshotIDProp,
 				},
 			},
@@ -170,8 +188,9 @@ var mcpTools = []map[string]any{
 			"index":             prop("integer", "0-based reading order."),
 			"x":                 prop("integer", ""),
 			"y":                 prop("integer", ""),
-			"coord_space":       enumProp("Default screen.", "screen", "screenshot"),
+			"coord_space":       coordSpaceWithWindow,
 			"screenshot_id":     screenshotIDProp,
+			"window":            windowProp,
 			"long_click":        prop("boolean", "Do not combine with double_click."),
 			"double_click":      prop("boolean", "Do not combine with long_click."),
 			"return_screenshot": returnScreenshotProp,
@@ -215,8 +234,9 @@ var mcpTools = []map[string]any{
 			"x2":            prop("integer", ""),
 			"y2":            prop("integer", ""),
 			"duration_ms":   prop("integer", "Default 300 (max 3000)."),
-			"coord_space":   enumProp("Default screen.", "screen", "screenshot"),
+			"coord_space":   coordSpaceWithWindow,
 			"screenshot_id": screenshotIDProp,
+			"window":        windowProp,
 			"return_tree":   returnTreeProp,
 			"settle":        settleProp,
 		}),
@@ -233,8 +253,9 @@ var mcpTools = []map[string]any{
 			"to":                selectorProp("End node selector."),
 			"x2":                prop("integer", ""),
 			"y2":                prop("integer", ""),
-			"coord_space":       enumProp("Default screen.", "screen", "screenshot"),
+			"coord_space":       coordSpaceWithWindow,
 			"screenshot_id":     screenshotIDProp,
+			"window":            windowProp,
 			"hold_ms":           prop("integer", "Default 500 (0-3000)."),
 			"duration_ms":       prop("integer", "Default 500 (50-5000)."),
 			"return_screenshot": returnScreenshotProp,
@@ -250,8 +271,9 @@ var mcpTools = []map[string]any{
 			"node_id":           prop("integer", "Do not combine with center_x/center_y."),
 			"center_x":          prop("integer", ""),
 			"center_y":          prop("integer", ""),
-			"coord_space":       enumProp("Default screen.", "screen", "screenshot"),
+			"coord_space":       coordSpaceWithWindow,
 			"screenshot_id":     screenshotIDProp,
+			"window":            windowProp,
 			"duration_ms":       prop("integer", "Default 400 (100-2000)."),
 			"return_screenshot": returnScreenshotProp,
 			"return_tree":       returnTreeProp,
@@ -274,6 +296,7 @@ var mcpTools = []map[string]any{
 		"inputSchema": schema(nil, map[string]any{
 			"text":        prop("string", ""),
 			"text_gone":   prop("string", ""),
+			"gone":        prop("boolean", "Wait until text or selector no longer matches."),
 			"exact":       prop("boolean", ""),
 			"package":     prop("string", ""),
 			"desc":        prop("string", ""),
@@ -282,6 +305,7 @@ var mcpTools = []map[string]any{
 			"res_id":      prop("string", ""),
 			"class":       prop("string", ""),
 			"within":      withinProp,
+			"window":      windowProp,
 			"timeout_ms":  prop("integer", "Default 5000 (max 10000)."),
 			"return_tree": returnTreeProp,
 			"settle":      settleProp,
@@ -372,11 +396,70 @@ var mcpTools = []map[string]any{
 		"inputSchema": schema(nil, map[string]any{}),
 	},
 	{
+		"name":        "phone_get_pixels",
+		"description": "Sample RGB colors without a full screenshot: points [{x,y}] (max 64) or region {x,y,width,height} with step/max_samples (grid samples[] or unique color counts). With window, coordinates are window-relative unless coord_space:\"screen\". Works for canvas games and color checks.",
+		"inputSchema": schema(nil, map[string]any{
+			"window":      windowProp,
+			"coord_space": enumProp("Default window when window is set, else screen.", "screen", "window"),
+			"points": map[string]any{
+				"type":     "array",
+				"maxItems": 64,
+				"items": map[string]any{
+					"type":       "object",
+					"required":   []string{"x", "y"},
+					"properties": map[string]any{"x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"}},
+				},
+			},
+			"region": map[string]any{
+				"type":     "object",
+				"required": []string{"x", "y", "width", "height"},
+				"properties": map[string]any{
+					"x":      map[string]any{"type": "integer"},
+					"y":      map[string]any{"type": "integer"},
+					"width":  map[string]any{"type": "integer", "minimum": 1},
+					"height": map[string]any{"type": "integer", "minimum": 1},
+				},
+			},
+			"step":        prop("integer", "Sampling step in pixels (1-200). Default auto."),
+			"max_samples": prop("integer", "1-1024 (default 256)."),
+			"unique":      prop("boolean", "Return distinct colors with counts instead of a grid."),
+		}),
+	},
+	{
+		"name":        "phone_ocr",
+		"description": "On-device lightweight OCR (no network, no Play Services) for Latin letters, digits and punctuation on a screen region or window. Returns text, lines with screen bounds and confidence. With window, region is window-relative unless coord_space:\"screen\". Falls back to tree/screenshot for Hangul or busy backgrounds.",
+		"inputSchema": schema(nil, map[string]any{
+			"window":      windowProp,
+			"coord_space": enumProp("Default window when window is set, else screen.", "screen", "window"),
+			"region": map[string]any{
+				"type":     "object",
+				"required": []string{"x", "y", "width", "height"},
+				"properties": map[string]any{
+					"x":      map[string]any{"type": "integer"},
+					"y":      map[string]any{"type": "integer"},
+					"width":  map[string]any{"type": "integer", "minimum": 1},
+					"height": map[string]any{"type": "integer", "minimum": 1},
+				},
+			},
+		}),
+	},
+	{
+		"name":        "phone_lock",
+		"description": "Coordinate agents across a split screen: acquire, release or inspect a named session lock on the whole screen or one window (same window reference as your tools). Other clients' screen tools for that scope are refused as busy until released or ttl_ms expires; same client renews. phone_status lists all locks.",
+		"inputSchema": schema([]string{"action"}, map[string]any{
+			"action": enumProp("", "acquire", "release", "status"),
+			"window": windowProp,
+			"label":  prop("string", "Optional label (<= 64 chars)."),
+			"ttl_ms": prop("integer", "Lock lifetime 1000-600000 (default 120000)."),
+		}),
+	},
+	{
 		"name":        "phone_script",
-		"description": "Run sync JS (ES5.1+, no async) in one call; `return` sets result. Globals: status, read (unwrapped JSON nodes[].node_id), find, readField, click, type (selector in target), scroll, drag, pinch, key, wait (return_tree:false; throws wait_timeout), globalAction, openApp, openUrl, apps, notifications, replyNotification, readList, sleep, log/console.log, output, args. Pass settle:\"fast\"|\"none\" for faster steps. Non-fatal errors throw catchable Error; timeout, pause, unknown outcome, action cap, and guards abort immediately. `outcome` tracks inputs only (not_sent on read-only success). On approval_url, share link and retry with approval_id. Read droidpod://script-api (or droidpod skill) for full signatures and patterns.",
+		"description": "Run sync JS (ES5.1+, no async) in one call; `return` sets result. Globals: status, read, find, readField, exists, wait, waitGone, click, type (selector in target), scroll, drag, pinch, key, globalAction, openApp, openUrl, apps, notifications, replyNotification, readList, pixel, pixels, matchPixel, waitPixel, ocr, dismissAd, sleep, log/console.log, output, args. `window` scopes a step (and the script's lease) to one window. Pass settle:\"fast\"|\"none\" for faster steps. Non-fatal errors throw catchable Error; timeout, pause, unknown outcome, action cap, and guards abort immediately. On approval_url, share link and retry with approval_id. Read droidpod://script-api for full signatures.",
 		"inputSchema": schema([]string{"code"}, map[string]any{
 			"code":        prop("string", "JS body (<= 32 KiB)."),
 			"args":        scriptArgsProp,
+			"window":      windowProp,
 			"timeout_ms":  prop("integer", "Default 30000 (max 60000)."),
 			"approval_id": prop("string", ""),
 		}),
@@ -387,6 +470,7 @@ var mcpTools = []map[string]any{
 		"inputSchema": schema([]string{"name"}, map[string]any{
 			"name":        prop("string", ""),
 			"args":        scriptArgsProp,
+			"window":      windowProp,
 			"timeout_ms":  prop("integer", "Default 30000 (max 60000)."),
 			"approval_id": prop("string", ""),
 		}),

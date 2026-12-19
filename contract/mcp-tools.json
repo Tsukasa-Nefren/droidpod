@@ -39,6 +39,34 @@
                 "none"
               ],
               "type": "string"
+            },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
             }
           },
           "type": "object"
@@ -46,7 +74,7 @@
         "name": "phone_get_tree"
       },
       {
-        "description": "Visual fallback JPEG (canvas/WebView). Optional grid, centered zoom (center_x/center_y/zoom), or crop (not both). Reuse screenshot_id with coord_space:\"screenshot\" (invalidated on size/orientation/app/window change).",
+        "description": "Visual fallback JPEG (canvas/WebView). Optional grid, centered zoom (center_x/center_y/zoom), or crop (not both). With window, defaults to that window's crop and window-relative coordinates. Reuse screenshot_id with coord_space:\"screenshot\" (invalidated on size/orientation/app/window change).",
         "inputSchema": {
           "properties": {
             "center_x": {
@@ -58,9 +86,10 @@
               "type": "integer"
             },
             "coord_space": {
-              "description": "Default screen.",
+              "description": "Default window when window is set, else screen.",
               "enum": [
                 "screen",
+                "window",
                 "screenshot"
               ],
               "type": "string"
@@ -68,9 +97,10 @@
             "crop": {
               "properties": {
                 "coord_space": {
-                  "description": "Default screen.",
+                  "description": "Default window when window is set, else screen.",
                   "enum": [
                     "screen",
+                    "window",
                     "screenshot"
                   ],
                   "type": "string"
@@ -125,6 +155,34 @@
               "description": "JPEG id (requires coord_space:\"screenshot\").",
               "type": "string"
             },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
+            },
             "zoom": {
               "maximum": 16,
               "minimum": 1,
@@ -143,9 +201,10 @@
               "type": "string"
             },
             "coord_space": {
-              "description": "Default screen.",
+              "description": "Default window when window is set, else screen.",
               "enum": [
                 "screen",
+                "window",
                 "screenshot"
               ],
               "type": "string"
@@ -200,6 +259,34 @@
             },
             "text_regex": {
               "type": "string"
+            },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
             },
             "within": {
               "description": "Container: text/\"#res_id\" (row label works) or {text,desc,hint,text_regex,res_id,class}.",
@@ -322,9 +409,10 @@
         "inputSchema": {
           "properties": {
             "coord_space": {
-              "description": "Default screen.",
+              "description": "Default window when window is set, else screen.",
               "enum": [
                 "screen",
+                "window",
                 "screenshot"
               ],
               "type": "string"
@@ -375,6 +463,34 @@
               "description": "Scroll until visible (ignores input fields).",
               "type": "string"
             },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
+            },
             "x1": {
               "type": "integer"
             },
@@ -397,9 +513,10 @@
         "inputSchema": {
           "properties": {
             "coord_space": {
-              "description": "Default screen.",
+              "description": "Default window when window is set, else screen.",
               "enum": [
                 "screen",
+                "window",
                 "screenshot"
               ],
               "type": "string"
@@ -507,6 +624,34 @@
             "to_node_id": {
               "type": "integer"
             },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
+            },
             "x1": {
               "type": "integer"
             },
@@ -535,9 +680,10 @@
               "type": "integer"
             },
             "coord_space": {
-              "description": "Default screen.",
+              "description": "Default window when window is set, else screen.",
               "enum": [
                 "screen",
+                "window",
                 "screenshot"
               ],
               "type": "string"
@@ -576,6 +722,34 @@
                 "none"
               ],
               "type": "string"
+            },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
             }
           },
           "required": [
@@ -649,6 +823,10 @@
             "exact": {
               "type": "boolean"
             },
+            "gone": {
+              "description": "Wait until text or selector no longer matches.",
+              "type": "boolean"
+            },
             "hint": {
               "type": "string"
             },
@@ -683,6 +861,34 @@
             "timeout_ms": {
               "description": "Default 5000 (max 10000).",
               "type": "integer"
+            },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
             },
             "within": {
               "description": "Container: text/\"#res_id\" (row label works) or {text,desc,hint,text_regex,res_id,class}.",
@@ -943,7 +1149,234 @@
         "name": "phone_update"
       },
       {
-        "description": "Run sync JS (ES5.1+, no async) in one call; `return` sets result. Globals: status, read (unwrapped JSON nodes[].node_id), find, readField, click, type (selector in target), scroll, drag, pinch, key, wait (return_tree:false; throws wait_timeout), globalAction, openApp, openUrl, apps, notifications, replyNotification, readList, sleep, log/console.log, output, args. Pass settle:\"fast\"|\"none\" for faster steps. Non-fatal errors throw catchable Error; timeout, pause, unknown outcome, action cap, and guards abort immediately. `outcome` tracks inputs only (not_sent on read-only success). On approval_url, share link and retry with approval_id. Read droidpod://script-api (or droidpod skill) for full signatures and patterns.",
+        "description": "Sample RGB colors without a full screenshot: points [{x,y}] (max 64) or region {x,y,width,height} with step/max_samples (grid samples[] or unique color counts). With window, coordinates are window-relative unless coord_space:\"screen\". Works for canvas games and color checks.",
+        "inputSchema": {
+          "properties": {
+            "coord_space": {
+              "description": "Default window when window is set, else screen.",
+              "enum": [
+                "screen",
+                "window"
+              ],
+              "type": "string"
+            },
+            "max_samples": {
+              "description": "1-1024 (default 256).",
+              "type": "integer"
+            },
+            "points": {
+              "items": {
+                "properties": {
+                  "x": {
+                    "type": "integer"
+                  },
+                  "y": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ],
+                "type": "object"
+              },
+              "maxItems": 64,
+              "type": "array"
+            },
+            "region": {
+              "properties": {
+                "height": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "width": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "x": {
+                  "type": "integer"
+                },
+                "y": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "width",
+                "height"
+              ],
+              "type": "object"
+            },
+            "step": {
+              "description": "Sampling step in pixels (1-200). Default auto.",
+              "type": "integer"
+            },
+            "unique": {
+              "description": "Return distinct colors with counts instead of a grid.",
+              "type": "boolean"
+            },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "phone_get_pixels"
+      },
+      {
+        "description": "On-device lightweight OCR (no network, no Play Services) for Latin letters, digits and punctuation on a screen region or window. Returns text, lines with screen bounds and confidence. With window, region is window-relative unless coord_space:\"screen\". Falls back to tree/screenshot for Hangul or busy backgrounds.",
+        "inputSchema": {
+          "properties": {
+            "coord_space": {
+              "description": "Default window when window is set, else screen.",
+              "enum": [
+                "screen",
+                "window"
+              ],
+              "type": "string"
+            },
+            "region": {
+              "properties": {
+                "height": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "width": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "x": {
+                  "type": "integer"
+                },
+                "y": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "width",
+                "height"
+              ],
+              "type": "object"
+            },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "phone_ocr"
+      },
+      {
+        "description": "Coordinate agents across a split screen: acquire, release or inspect a named session lock on the whole screen or one window (same window reference as your tools). Other clients' screen tools for that scope are refused as busy until released or ttl_ms expires; same client renews. phone_status lists all locks.",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "enum": [
+                "acquire",
+                "release",
+                "status"
+              ],
+              "type": "string"
+            },
+            "label": {
+              "description": "Optional label (<= 64 chars).",
+              "type": "string"
+            },
+            "ttl_ms": {
+              "description": "Lock lifetime 1000-600000 (default 120000).",
+              "type": "integer"
+            },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        "name": "phone_lock"
+      },
+      {
+        "description": "Run sync JS (ES5.1+, no async) in one call; `return` sets result. Globals: status, read, find, readField, exists, wait, waitGone, click, type (selector in target), scroll, drag, pinch, key, globalAction, openApp, openUrl, apps, notifications, replyNotification, readList, pixel, pixels, matchPixel, waitPixel, ocr, dismissAd, sleep, log/console.log, output, args. `window` scopes a step (and the script's lease) to one window. Pass settle:\"fast\"|\"none\" for faster steps. Non-fatal errors throw catchable Error; timeout, pause, unknown outcome, action cap, and guards abort immediately. On approval_url, share link and retry with approval_id. Read droidpod://script-api for full signatures.",
         "inputSchema": {
           "properties": {
             "approval_id": {
@@ -960,6 +1393,34 @@
             "timeout_ms": {
               "description": "Default 30000 (max 60000).",
               "type": "integer"
+            },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
             }
           },
           "required": [
@@ -986,6 +1447,34 @@
             "timeout_ms": {
               "description": "Default 30000 (max 60000).",
               "type": "integer"
+            },
+            "window": {
+              "description": "Target window: id (integer), slot (full|left|right|top|bottom|floating), package name, or {id, slot, package}. Coordinates become window-relative unless coord_space is screen/screenshot.",
+              "properties": {
+                "id": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "full",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "floating"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": [
+                "integer",
+                "string",
+                "object"
+              ]
             }
           },
           "required": [

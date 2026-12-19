@@ -1,5 +1,5 @@
 == a settings screen, as a client asks for it by default
-  {"format":"compact","package":"com.android.settings","screen_on":true,"is_locked":false,"ime_visible":false,"windows":[{"type":"app","package":"com.android.settings","title":"Settings","bounds":[0,0,320,470],"active":true}],"truncated":false,"node_count":19}
+  {"format":"compact","package":"com.android.settings","screen_on":true,"is_locked":false,"ime_visible":false,"windows":[{"id":1,"type":"app","package":"com.android.settings","title":"Settings","bounds":[0,0,320,470],"slot":"full","active":true}],"truncated":false,"node_count":19}
     [1001] TextView "Settings" #action_bar_title [16,24,200,56]
     [1002] ImageButton desc="Search settings" click [272,24,304,56]
     [1003] RecyclerView #list scroll [0,64,320,470]
@@ -20,7 +20,7 @@
     [1018] Button "Reset" click [16,358,120,394]
     [1019] TextView "About phone" selected [16,410,200,430]
 == the same with every view that has a size
-  {"format":"compact","package":"com.android.settings","screen_on":true,"is_locked":false,"ime_visible":false,"windows":[{"type":"app","package":"com.android.settings","title":"Settings","bounds":[0,0,320,470],"active":true}],"truncated":false,"node_count":23}
+  {"format":"compact","package":"com.android.settings","screen_on":true,"is_locked":false,"ime_visible":false,"windows":[{"id":1,"type":"app","package":"com.android.settings","title":"Settings","bounds":[0,0,320,470],"slot":"full","active":true}],"truncated":false,"node_count":23}
     [2001] FrameLayout [0,0,320,470]
     [2002] TextView "Settings" #action_bar_title [16,24,200,56]
     [2003] ImageButton desc="Search settings" click [272,24,304,56]
@@ -45,7 +45,7 @@
     [2022] TextView "About phone" selected [16,410,200,430]
     [2023] View [16,450,200,466]
 == the same as JSON
-  {"format":"json","package":"com.android.settings","screen_on":true,"is_locked":false,"ime_visible":false,"windows":[{"type":"app","package":"com.android.settings","title":"Settings","bounds":[0,0,320,470],"active":true}],"truncated":false,"node_count":19}
+  {"format":"json","package":"com.android.settings","screen_on":true,"is_locked":false,"ime_visible":false,"windows":[{"id":1,"type":"app","package":"com.android.settings","title":"Settings","bounds":[0,0,320,470],"slot":"full","active":true}],"truncated":false,"node_count":19}
     {"node_id":3001,"class":"TextView","text":"Settings","res_id":"action_bar_title","bounds":[16,24,200,56]}
     {"node_id":3002,"class":"ImageButton","desc":"Search settings","clickable":true,"bounds":[272,24,304,56]}
     {"node_id":3003,"class":"RecyclerView","res_id":"list","scrollable":true,"bounds":[0,64,320,470]}
@@ -66,5 +66,5 @@
     {"node_id":3018,"class":"Button","text":"Reset","clickable":true,"bounds":[16,358,120,394]}
     {"node_id":3019,"class":"TextView","text":"About phone","selected":true,"bounds":[16,410,200,430]}
 == any other format is the compact one
-  {"format":"compact","package":"com.android.settings","screen_on":true,"is_locked":false,"ime_visible":false,"windows":[{"type":"app","package":"com.android.settings","title":"Settings","bounds":[0,0,320,470],"active":true}],"truncated":false,"node_count":19}
+  {"format":"compact","package":"com.android.settings","screen_on":true,"is_locked":false,"ime_visible":false,"windows":[{"id":1,"type":"app","package":"com.android.settings","title":"Settings","bounds":[0,0,320,470],"slot":"full","active":true}],"truncated":false,"node_count":19}
     (19 lines)

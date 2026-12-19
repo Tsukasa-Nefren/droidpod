@@ -33,10 +33,14 @@ javac -encoding UTF-8 -Xlint:-options -d "$OUT" \
   "$PKG/Alerts.java" \
   "$PKG/BridgeState.java" \
   "$PKG/GuardText.java" \
+  "$PKG/InputLocks.java" \
   "$PKG/ListMerge.java" \
   "$PKG/LocalLink.java" \
   "$PKG/MainUi.java" \
+  "$PKG/OcrEngine.java" \
+  "$PKG/OcrTemplates.java" \
   "$PKG/OperationLog.java" \
+  "$PKG/PixelSampler.java" \
   "$PKG/SafeUrls.java" \
   "$PKG/Selector.java" \
   "$PKG/SensitiveApps.java" \
@@ -45,6 +49,7 @@ javac -encoding UTF-8 -Xlint:-options -d "$OUT" \
   "$PKG/TsEvents.java" \
   "$PKG/UiStrings.java" \
   "$PKG/UpdateRules.java" \
+  "$PKG/WindowSlots.java" \
   $(find "$DIR/test" -name "*.java")
 java -ea -Ddroidpod.res.dir="$DIR/res" -cp "$OUT" me.hyunseob.droidpod.Tests
 

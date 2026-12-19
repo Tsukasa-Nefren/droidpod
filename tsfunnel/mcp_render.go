@@ -61,6 +61,9 @@ var errorHints = map[string]string{
 	"screenshot_consent":             "On Android 10 and older, screenshots need the user's consent in the DroidPod app. Ask the user to open DroidPod on the phone and tap Enable screenshots, then retry. While that consent dialog is showing, remote reads and inputs are refused (protected_ui) until the user answers it.",
 	"invalid_args":                   "Nothing was sent. Fix the invalid, unknown or conflicting arguments and retry (see droidpod://guide or droidpod://script-api).",
 	"wait_timeout":                   "The condition did not hold within timeout_ms. Check the screen or screen_summary for dialogs or an unexpected screen.",
+	"window_not_found":               "No window matched. Call phone_status or phone_get_tree to see the current windows (id, slot, package), then retry with one of them.",
+	"ambiguous_window":               "Several windows match. Pick one of candidates[].id and pass window:{id:N}.",
+	"region_too_large":               "Ask for a smaller region or scope to one window; OCR handles regions up to 2500000 pixels (a split-screen half on a large foldable fits).",
 }
 
 // hiddenProtectedNote explains rows that are missing from a tree: content of a
@@ -208,6 +211,18 @@ func renderScreen(sc map[string]any) string {
 	screenErr, _ := sc["error"].(string)
 	if screenErr != "" {
 		fmt.Fprintf(&b, " error=%s", screenErr)
+	}
+	if win, ok := sc["window"].(map[string]any); ok {
+		fmt.Fprintf(&b, "\nwindow: id=%s", field(win["id"]))
+		if slot, _ := win["slot"].(string); slot != "" {
+			fmt.Fprintf(&b, " slot=%s", slot)
+		}
+		if pkg, _ := win["package"].(string); pkg != "" {
+			fmt.Fprintf(&b, " package=%s", pkg)
+		}
+		if bounds, ok := win["bounds"]; ok {
+			fmt.Fprintf(&b, " bounds=%s", compactJSON(bounds))
+		}
 	}
 	if ws, _ := sc["windows"].([]any); len(ws) > 0 {
 		b.WriteString("\nwindows:")

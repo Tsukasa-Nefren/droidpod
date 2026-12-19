@@ -109,10 +109,13 @@ func scriptLogCode(code string) string {
 }
 
 type scriptOptions struct {
-	Code        string
-	Args        map[string]any
-	Timeout     time.Duration
-	Caller      rpcCaller
+	Code   string
+	Args   map[string]any
+	Timeout time.Duration
+	Caller rpcCaller
+	// Window is the call's default window: every step whose action accepts
+	// window and did not name one of its own gets this value injected.
+	Window      any
 	Control     bool
 	LeaseTTLMs  int64
 	MaxMutating int
@@ -848,11 +851,105 @@ func (s *scriptRun) install() error {
 				if snap := s.a.lease.snapshot(s.opts.Caller.ClientID); snap != nil {
 					res["screen_lease"] = snap.toMap()
 				}
+				res["locks"] = s.a.lease.locksSnapshot(s.opts.Caller.ClientID)
 			}
 			res["scripts"] = s.a.scriptsStatus()
 			res["resources"] = mcpResourceURIs()
 			return vm.ToValue(res)
 		}),
+		"exists": func(call goja.FunctionCall) goja.Value {
+			if !s.preflight("exists", false) {
+				return goja.Undefined()
+			}
+			p := s.selectorArg("exists", false, call.Argument(0), "text", false)
+			s.mergeOpts("exists", false, p, s.objArg("exists", false, call.Argument(1)))
+			if _, ok := p["max"]; !ok {
+				p["max"] = 1
+			}
+			res := s.call("exists", "find", false, p)
+			if res == nil {
+				return goja.Undefined()
+			}
+			n := 0
+			if f, ok := res["count"].(float64); ok {
+				n = int(f)
+			} else if arr, ok := res["matches"].([]any); ok {
+				n = len(arr)
+			}
+			return vm.ToValue(n > 0)
+		},
+		"waitGone": func(call goja.FunctionCall) goja.Value {
+			if !s.preflight("waitGone", false) {
+				return goja.Undefined()
+			}
+			p := s.selectorArg("waitGone", false, call.Argument(0), "text", false)
+			s.mergeOpts("waitGone", false, p, s.objArg("waitGone", false, call.Argument(1)))
+			p["gone"] = true
+			p["return_tree"] = false
+			res := s.call("waitGone", "wait", false, p)
+			if res == nil {
+				return goja.Undefined()
+			}
+			if m, _ := res["matched"].(bool); !m {
+				s.throw("waitGone", "wait_timeout", "", "the condition still held within timeout_ms", res)
+				return goja.Undefined()
+			}
+			return vm.ToValue(true)
+		},
+		"pixels": phone("pixels", "get_pixels", false, firstObj("pixels", false), nil),
+		"ocr":    phone("ocr", "ocr", false, firstObj("ocr", false), nil),
+		"pixel": func(call goja.FunctionCall) goja.Value {
+			if !s.preflight("pixel", false) {
+				return goja.Undefined()
+			}
+			p := map[string]any{}
+			arg0 := call.Argument(0)
+			if _, isObj := arg0.(*goja.Object); isObj {
+				p = s.objArg("pixel", false, arg0)
+				if _, hasX := p["x"]; hasX {
+					if _, hasPts := p["points"]; !hasPts {
+						q := map[string]any{"points": []any{map[string]any{"x": p["x"], "y": p["y"]}}}
+						if v, ok := p["window"]; ok {
+							q["window"] = v
+						}
+						if v, ok := p["coord_space"]; ok {
+							q["coord_space"] = v
+						}
+						p = q
+					}
+				}
+			} else {
+				xv, okx := arg0.Export().(int64)
+				yv, oky := call.Argument(1).Export().(int64)
+				if !okx {
+					xf, fx := arg0.Export().(float64)
+					if fx {
+						xv, okx = int64(xf), true
+					}
+				}
+				if !oky {
+					yf, fy := call.Argument(1).Export().(float64)
+					if fy {
+						yv, oky = int64(yf), true
+					}
+				}
+				if !okx || !oky {
+					s.throw("pixel", "invalid_args", "", "pixel expects (x, y, opts?) or ({x, y, window?}).", nil)
+					return goja.Undefined()
+				}
+				p["points"] = []any{map[string]any{"x": xv, "y": yv}}
+				s.mergeOpts("pixel", false, p, s.objArg("pixel", false, call.Argument(2)))
+			}
+			res := s.call("pixel", "get_pixels", false, p)
+			if res == nil {
+				return goja.Undefined()
+			}
+			colors, _ := res["colors"].([]any)
+			if len(colors) == 0 {
+				return goja.Null()
+			}
+			return vm.ToValue(colors[0])
+		},
 		"read": phone("read", "get_tree", false, func(call goja.FunctionCall) map[string]any {
 			p := map[string]any{"format": "json"}
 			mergeInto(p, s.objArg("read", false, call.Argument(0)))
@@ -1059,6 +1156,126 @@ const scriptPrelude = `
     }
     return v;
   };
+  function argError(fn, msg) {
+    var e = new Error(fn + ': ' + msg);
+    e.code = 'invalid_args'; e.call = fn;
+    return e;
+  }
+  g.parseColor = function (fn, color) {
+    if (Array.isArray(color)) {
+      if (color.length < 3) throw argError(fn, 'color array needs r, g and b');
+      return { r: Number(color[0]), g: Number(color[1]), b: Number(color[2]) };
+    }
+    if (typeof color === 'object' && color !== null) {
+      if (typeof color.r === 'number' && typeof color.g === 'number' && typeof color.b === 'number') {
+        return { r: color.r, g: color.g, b: color.b };
+      }
+      if (typeof color.hex === 'string') color = color.hex;
+    }
+    if (typeof color === 'string') {
+      var s = color.replace(/^\s+|\s+$/g, '');
+      if (s.charAt(0) === '#') s = s.slice(1);
+      if (s.length === 3) s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];
+      if (!/^[0-9a-fA-F]{6}$/.test(s)) throw argError(fn, 'color must be #RRGGBB, [r,g,b] or {r,g,b}');
+      return { r: parseInt(s.slice(0, 2), 16), g: parseInt(s.slice(2, 4), 16), b: parseInt(s.slice(4, 6), 16) };
+    }
+    throw argError(fn, 'color must be #RRGGBB, [r,g,b] or {r,g,b}');
+  };
+  g.matchPixel = function (x, y, color, opts) {
+    opts = opts || {};
+    var want = g.parseColor('matchPixel', color);
+    var tol = opts.tolerance === undefined ? 16 : Number(opts.tolerance);
+    if (!(tol >= 0)) throw argError('matchPixel', 'tolerance must be 0..255');
+    if (tol > 255) tol = 255;
+    var p = { x: x, y: y };
+    if (opts.window !== undefined) p.window = opts.window;
+    if (opts.coord_space !== undefined) p.coord_space = opts.coord_space;
+    var px = g.pixel(p);
+    if (!px) return false;
+    return Math.abs(px.r - want.r) <= tol && Math.abs(px.g - want.g) <= tol && Math.abs(px.b - want.b) <= tol;
+  };
+  g.waitPixel = function (x, y, color, opts) {
+    opts = opts || {};
+    var timeout = opts.timeout_ms === undefined ? 5000 : Number(opts.timeout_ms);
+    var interval = opts.interval_ms === undefined ? 200 : Number(opts.interval_ms);
+    if (!(timeout >= 0) || timeout > 10000 || !(interval >= 1)) {
+      throw argError('waitPixel', 'timeout_ms must be 0..10000 and interval_ms >= 1');
+    }
+    if (interval < 50) interval = 50;
+    var wantPresent = opts.present !== false;
+    var end = Date.now() + timeout;
+    while (true) {
+      var hit = g.matchPixel(x, y, color, opts);
+      if (wantPresent ? hit : !hit) return { matched: true, present: hit };
+      if (Date.now() >= end) {
+        var e = new Error('waitPixel: condition did not hold within timeout_ms');
+        e.code = 'wait_timeout'; e.call = 'waitPixel';
+        throw e;
+      }
+      g.sleep(Math.min(interval, Math.max(1, end - Date.now())));
+    }
+  };
+  g.dismissAd = function (opts) {
+    opts = opts || {};
+    var win = opts.window;
+    var maxRounds = opts.max_rounds === undefined ? 3 : Number(opts.max_rounds);
+    if (!(maxRounds >= 1) || maxRounds > 10) throw argError('dismissAd', 'max_rounds must be 1..10');
+    var attempts = 0;
+    var selectors = [
+      { text_regex: '^(?i)(x|[×✕✖]|close|skip|skip ad|skip ads|no thanks|not now|later|done)$' },
+      { desc: 'Close' }, { desc: 'close' }, { desc: 'Skip' }, { desc: 'skip' },
+      { text: '닫기' }, { text: '광고 닫기' }, { text: '광고닫기' }, { text: '나중에' }, { text: '건너뛰기' },
+      { res_id: 'close' }, { res_id: 'btn_close' }, { res_id: 'ad_close' }
+    ];
+    function trySel(sel) {
+      var o = {};
+      for (var k in sel) if (hasOwn.call(sel, k)) o[k] = sel[k];
+      if (win !== undefined && win !== null) o.window = win;
+      o.return_tree = false; o.settle = 'fast';
+      attempts++;
+      try { g.click(o); return true; } catch (e) {
+        if (e && e.code === 'invalid_args') throw e;
+        return false;
+      }
+    }
+    for (var r = 0; r < maxRounds; r++) {
+      for (var i = 0; i < selectors.length; i++) {
+        if (trySel(selectors[i])) return { dismissed: true, method: 'node', attempts: attempts };
+      }
+      if (opts.allow_corner === false) break;
+      var w = null;
+      try {
+        var ropts = { max_nodes: 1, only_interactive: false };
+        if (win !== undefined && win !== null) ropts.window = win;
+        var sc = g.read(ropts);
+        if (sc && sc.window) w = sc.window;
+      } catch (e) {
+        if (e && (e.code === 'invalid_args' || e.code === 'window_not_found' || e.code === 'ambiguous_window')) throw e;
+      }
+      if (!w) {
+        try {
+          var st = g.status();
+          if (st && st.screen_size && st.screen_size.length === 2) {
+            w = { bounds: [0, 0, st.screen_size[0], st.screen_size[1]] };
+          }
+        } catch (e2) {}
+      }
+      if (w && w.bounds && w.bounds.length === 4) {
+        var ww = w.bounds[2] - w.bounds[0], wh = w.bounds[3] - w.bounds[1];
+        var dx = Math.max(18, Math.min(72, Math.round(Math.min(ww, wh) * 0.055)));
+        var pts = [[ww - dx, dx], [ww - dx, Math.round(dx * 1.7)]];
+        for (var j = 0; j < pts.length; j++) {
+          var c = { x: pts[j][0], y: pts[j][1], return_tree: false, settle: 'fast' };
+          if (win !== undefined && win !== null) c.window = win;
+          attempts++;
+          try { g.click(c); return { dismissed: true, method: 'corner', attempts: attempts }; }
+          catch (e) { if (e && e.code === 'invalid_args') throw e; }
+        }
+      }
+      g.sleep(150);
+    }
+    return { dismissed: false, attempts: attempts };
+  };
 })(this);
 `
 
@@ -1212,6 +1429,9 @@ func (s *scriptRun) preflight(name string, mutating bool) bool {
 func (s *scriptRun) call(name, action string, mutating bool, params map[string]any) map[string]any {
 	if !s.preflight(name, mutating) {
 		return nil
+	}
+	if s.opts.Window != nil && params["window"] == nil && actionAllowedKeys[action]["window"] {
+		params["window"] = s.opts.Window
 	}
 	if pe := validateActionArgs(action, name, params); pe != nil {
 		outcome := ""

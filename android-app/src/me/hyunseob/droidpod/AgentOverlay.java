@@ -291,6 +291,9 @@ public final class AgentOverlay {
     private OverlayView view;
     private boolean attached;
     private boolean suppressed;
+    /** While an injected gesture is in flight the overlay steps aside (some apps refuse touches over any visible overlay). */
+    private int passthroughDepth;
+    private boolean passthrough;
 
     private boolean inFlight;
     private boolean visible;
@@ -334,7 +337,7 @@ public final class AgentOverlay {
             if (view != null) {
                 if (fresh) view.resetForShow(now);
                 view.setOwner(owner);
-                view.setVisibility(suppressed ? View.INVISIBLE : View.VISIBLE);
+                view.setVisibility(suppressed || passthrough ? View.INVISIBLE : View.VISIBLE);
                 view.postInvalidateOnAnimation();
             }
         });
@@ -358,6 +361,8 @@ public final class AgentOverlay {
         main.post(() -> {
             main.removeCallbacks(expireTask);
             inFlight = false;
+            passthroughDepth = 0;
+            passthrough = false;
             detachNow();
         });
     }
@@ -373,7 +378,7 @@ public final class AgentOverlay {
             suppressed = suppress;
             wasAttached[0] = attached;
             if (view != null && attached) {
-                view.setVisibility(suppress ? View.INVISIBLE : View.VISIBLE);
+                view.setVisibility((suppress || passthrough) ? View.INVISIBLE : View.VISIBLE);
                 if (!suppress) view.postInvalidateOnAnimation();
             }
         };
@@ -393,6 +398,62 @@ public final class AgentOverlay {
             }
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Hides the overlay for the duration of one injected gesture (nested calls
+     * share one hide). Some apps ignore touches while any overlay is visible
+     * over them, even a non-touchable one like this; the indicator comes back
+     * as soon as the gesture is done.
+     */
+    public void beginInputPassthrough() {
+        changePassthrough(true);
+    }
+
+    public void endInputPassthrough() {
+        changePassthrough(false);
+    }
+
+    private void changePassthrough(boolean begin) {
+        final boolean[] hiddenNow = new boolean[1];
+        Runnable apply = () -> {
+            if (begin) {
+                passthroughDepth++;
+            } else if (passthroughDepth > 0) {
+                passthroughDepth--;
+            }
+            boolean hide = passthroughDepth > 0;
+            if (hide != passthrough) {
+                passthrough = hide;
+                hiddenNow[0] = hide && visible && attached && !suppressed;
+                if (view != null && attached) {
+                    view.setVisibility((suppressed || passthrough) ? View.INVISIBLE : View.VISIBLE);
+                    if (!suppressed && !passthrough) view.postInvalidateOnAnimation();
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply.run();
+        } else {
+            CountDownLatch latch = new CountDownLatch(1);
+            main.post(() -> {
+                apply.run();
+                latch.countDown();
+            });
+            try {
+                latch.await(120, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (begin && hiddenNow[0]) {
+            try {
+                // Give SurfaceFlinger a frame to drop the layer before the gesture lands.
+                Thread.sleep(24);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

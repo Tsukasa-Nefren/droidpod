@@ -29,7 +29,10 @@ phone_open_url | open_url | yes | control
 phone_release | release | no | none
 phone_reply_notification | reply_notification | yes | none
 phone_read_list | read_list | yes | control
+phone_get_pixels | get_pixels | no | read
+phone_ocr | ocr | no | read
 phone_update | update | yes | control
 phone_script | - | no | control
 phone_run_script | - | no | control
 phone_scripts | - | no | none
+phone_lock | - | yes | none
