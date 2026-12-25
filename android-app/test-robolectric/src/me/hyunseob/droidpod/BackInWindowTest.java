@@ -220,6 +220,7 @@ public class BackInWindowTest {
     }
 
     @Test public void aTouchBesideInThatMomentIsNeverAnsweredWithSent() throws Exception {
+        back("\"right\""); // the first call of a run can take as long as an app that does not answer
         for (String more : new String[] {"", ",\"return_tree\":false", ",\"settle\":\"none\"", ",\"return_tree\":false,\"settle\":\"none\""}) {
             String call = "{\"action\":\"back\",\"window\":\"right\"" + more + "}";
             // The page stays, one step back in itself.

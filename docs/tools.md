@@ -1155,8 +1155,8 @@ the answer of a `phone_update` whose access ended while it asked GitHub.
   Some pages make their editor themselves (the box of a translator, the message field of a chat). Such a page hears nothing of a
   text that is set: it shows the text and does nothing with it, or puts back what was there. On Android 13+ its editor therefore gets the
   text from the keyboard (`method: "ime_insert"`) as from a person: what is there is selected, deleted (`value_before` has it) and typed
-  over. Where only a finger opens the keyboard for an empty one, it is touched first (`touched`). Without a keyboard's connection, or from
-  20,000 characters on, the text is set as in any other field. If something stops the call between the two steps, `outcome` is `unknown`
+  over. Where only a finger opens the keyboard, it is touched first (`touched`), beside the links and buttons in it. When the keyboard does
+  not reach it, or from 20,000 characters on, the text is set as in any other field, and a `hint` says that the page may not know of it. If something stops the call between the two steps, `outcome` is `unknown`
   and the `error` says that the old text is deleted.
   A field for a number, a date or a time refuses any other text; the `hint` says so.
   A page with one box per digit moves the rest of a login code on to the next boxes. When all fields from the

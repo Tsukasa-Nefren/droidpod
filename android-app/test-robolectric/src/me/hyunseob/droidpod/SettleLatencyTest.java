@@ -720,7 +720,7 @@ public class SettleLatencyTest {
             Copies.all.clear();
             Copies.texts = true;
             Node root = Node.of(BROWSER, "android.widget.FrameLayout", 0, 0, 320, 470);
-            Node field = Node.of(BROWSER, "android.widget.EditText", 0, 60, 320, 100).text("fold").edit().click().focus();
+            Node field = Node.of(BROWSER, "android.widget.EditText", 0, 60, 320, 100).text("fold").inputType(android.text.InputType.TYPE_CLASS_TEXT).edit().click().focus();
             field.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "searchBox");
             field.info.getExtras().putInt(Copies.ID, 1);
             Copies.all.put(1, field);
@@ -1326,6 +1326,8 @@ public class SettleLatencyTest {
         list.add(Node.of(APP, "android.widget.TextView", 10, 40, 200, 80).text("Already Here"));
         a.app("Live", Node.of(APP, "android.widget.FrameLayout", 0, 0, 320, 470).add(list));
 
+        // The first call of a run takes longer.
+        a.service.scroll(new JSONObject("{\"until_text\":\"Already Here\"}"), SystemClock.uptimeMillis() + 10_000);
         long t0 = SystemClock.uptimeMillis();
         JSONObject r = a.service.scroll(
                 new JSONObject("{\"until_text\":\"Already Here\"}"), t0 + 10_000);

@@ -9584,6 +9584,21 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     /**
+     * The editor in field that takes the text. Some pages put an element around their editor that calls itself a field, too: it shows
+     * the same text and takes none.
+     */
+    private AccessibilityNodeInfo innerEditor(AccessibilityNodeInfo field) {
+        AccessibilityNodeInfo[] in = {null};
+        int[] fields = {0};
+        walk(field, n -> {
+            if (n.equals(field) || !n.isEditable()) return true;
+            in[0] = n;
+            return ++fields[0] < 2;
+        }, now() + 500);
+        return fields[0] == 1 && in[0].isVisibleToUser() && !isPasswordNode(in[0]) && EditorText.same(realText(in[0]), realText(field)) ? in[0] : field;
+    }
+
+    /**
      * Types text over all that such an editor holds. ACTION_SET_TEXT shows the text in there as well, but tells the page nothing of
      * it: a translator translates nothing then, and others put back what they know. Null when the keyboard is not in it.
      */
@@ -9592,8 +9607,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (text.length() >= MAX_TYPED || sameAppBeside(target)) return null;
         try {
             if (!waitWebEditor(target, previous, 400)) {
-                // Some open the keyboard's connection only for a finger. One with text in it can have a link there.
-                if (touched.length() > 0 || !EditorText.blank(shown) || isTextarea(target)) return null;
+                // The browser opens the keyboard's connection of a field that the page itself gave the focus only for a finger. No link or
+                // button in it is touched.
+                if (touched.length() > 0 || isTextarea(target)) return null;
                 touchIn(target, target, settleMode, touched);
                 if (!waitWebEditor(target, previous, 0)) return null;
             }
@@ -10005,6 +10021,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         .put("screen", screen);
             }
         }
+        if (text != null && !found.isFocused() && isPageEditor(found)) found = innerEditor(found);
         AccessibilityNodeInfo target = whenEnabled(found, "The field", targetSel != null
                 ? () -> inNamed(targetWin, resolveSelector(targetSel, false, true, p), false) : null);
 
@@ -10110,7 +10127,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText);
             long[] sentAt = new long[1];
             String[] around = null;
-            boolean over = false;
+            boolean over = false, unheard = false;
             boolean[] deleted = {false};
             if (byKeyboard) {
                 around = typeByKeyboard(target, holder, words, previous, text, append, atCursor, replace, valueBefore, deadline, sentAt);
@@ -10145,6 +10162,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     throw withValueBefore(e, valueBefore);
                 }
                 over = around != null;
+                unheard = !over && !isTextarea(target);
                 if (touched.length() > 0) out.put("touched", touched);
             }
             boolean focused = target.isFocused();
@@ -10331,6 +10349,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
             } else if (wrong && around != null) {
                 out.put("hint", "The field does not show the text as it was given: the page can have changed it or left out a part. Compare value with it"
                         + " before you type more.");
+            }
+            if (unheard && around == null && !gone && matches && !out.has("hint")) {
+                out.put("hint", "The keyboard did not reach this editor, so the text was set in it, and the page may not know of it. If the page does not"
+                        + " react to the text, click into the field and repeat the call.");
             }
             // An ordinary field that was only out of view has its place by now.
             if (drawn && text.isEmpty() && endUnseen && !out.has("hint")) {

@@ -298,6 +298,35 @@ public class KeyboardInsertTest {
             assertEquals(what + r, !opens && !late, r.optString("hint").contains("at_cursor:true"));
             assertEquals(what, opens ? "[Nice weather]" : "[]", editor.steps.toString());
         }
+        // One that holds text, too, but not where a link would be touched.
+        for (String what : new String[] {"words", "link", "stays closed"}) {
+            boolean opens = what.equals("words"), link = what.equals("link");
+            web("Old words", true);
+            Live.field = field.info;
+            Node box = field;
+            // Side by side: one that is as large as the editor is what the others lie on.
+            for (int x = 0; link && x < 320; x += 80) {
+                Node part = Node.of(APP, "android.view.View", x, 0, x + 80, 400).text("Old words").click();
+                part.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "link");
+                field.add(part);
+            }
+            if (link) field.into(field.info.getWindow());
+            ReflectionHelpers.setField(a.service, "currentEditor", null);
+            shadowOf(a.service).getGesturesDispatched().clear();
+            Runnable open = () -> {
+                if (!opens) return;
+                session("Old words");
+                editor.selectsAll = true;
+                editor.onStep = () -> box.text(editor.text);
+            };
+            JSONObject r = link ? type("{\"text\":\"Nice weather\"}") : withTouch("type", "{\"text\":\"Nice weather\"}", null, open);
+            assertEquals(what + r, link ? 0 : 1, shadowOf(a.service).getGesturesDispatched().size());
+            assertEquals(what + r, opens ? "ime_insert" : "set_text", r.getString("method"));
+            assertTrue(what + r, r.getBoolean("value_matches"));
+            assertEquals(what + r, "Old words", r.getString("value_before"));
+            assertEquals(what + r, !opens, r.optString("hint").contains("the page may not know of it"));
+            if (opens) assertEquals(what, "Nice weather", editor.text);
+        }
         rich("Old words");
         shadowOf(field.info).setOnPerformActionListener((action, args) -> true);
         shadowOf(a.service).getGesturesDispatched().clear();
@@ -361,6 +390,33 @@ public class KeyboardInsertTest {
             assertEquals(told, swallows, hint.startsWith("The field does not show the text as it was given"));
             assertFalse(told, hint.contains("select_all"));
             if (!back && !swallows) assertEquals(told, text, what.equals("picture") ? editor.text.replace("\ufffc", "") : editor.text);
+        }
+    }
+
+    /** A code editor in a frame that calls itself a field, too. The frame takes no text; two fields in it are fields of their own. */
+    @Test public void theFieldAroundAnEditorIsNotTheEditor() throws Exception {
+        for (String what : new String[] {"frame", "other text", "two fields"}) {
+            boolean frame = what.equals("frame");
+            kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+            web("let a = 1", true);
+            editor.selectsAll = true;
+            Node inner = field;
+            editor.onStep = () -> inner.text(editor.text);
+            Node around = Node.of(APP, "android.widget.EditText", 0, 0, 320, 420).edit().desc("Code").text(what.equals("other text") ? "Title" : "let a = 1").add(inner);
+            around.info.setMultiLine(true);
+            around.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "textField");
+            around.info.getExtras().putCharSequence("AccessibilityNodeInfo.cssDisplay", "inline-block"); // so that nothing is touched
+            if (what.equals("two fields")) around.add(Node.of(APP, "android.widget.EditText", 0, 400, 320, 420).edit().text("let a = 1"));
+            List<String> outer = new ArrayList<>();
+            shadowOf(around.info).setOnPerformActionListener((action, args) -> {
+                outer.add("" + action);
+                return action != AccessibilityNodeInfo.ACTION_SET_TEXT;
+            });
+            a.clear().app("Playground", around);
+            JSONObject r = type("{\"target\":{\"desc\":\"Code\"},\"text\":\"let b = 2\"}");
+            assertEquals(what + r, frame ? "ime_insert" : "", r.optString("method"));
+            assertEquals(what + r, frame ? "let b = 2" : "let a = 1", editor.text);
+            assertEquals(what + outer, frame, outer.isEmpty());
         }
     }
 
@@ -852,6 +908,7 @@ public class KeyboardInsertTest {
         assertEquals("set_text", type("{\"text\":\"Hello\",\"append\":true}").optString("method"));
         assertEquals("a whole new text", set, sent.toString());
         web(DRAFT, true);
+        field.info.getExtras().putCharSequence("AccessibilityNodeInfo.cssDisplay", "inline-block"); // a textarea
         assertEquals("set_text", type("{\"text\":\"Hello\"}").optString("method"));
         assertEquals(set, sent.toString());
         // The same text in a field of the app itself.
