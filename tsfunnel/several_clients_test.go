@@ -218,8 +218,9 @@ func TestWhatThePhoneAnswersCountsWhenTheScriptKeepsIt(t *testing.T) {
 	if m["error_code"] != "script_memory_limit" {
 		t.Errorf("400 answers of 1 MiB kept: %v", m)
 	}
-	m = <-startScript(t, app, ctxAlpha, map[string]any{"code": `let n = 0; for (let i = 0; i < 400; i++) n += status().text.length; return n`})
-	if m["result"] != float64(400<<20) {
+	// More than a script may hold, and no more: the race detector takes a quarter of a second for each.
+	m = <-startScript(t, app, ctxAlpha, map[string]any{"code": `let n = 0; for (let i = 0; i < 110; i++) n += status().text.length; return n`})
+	if m["result"] != float64(110<<20) {
 		t.Errorf("the same answers, not kept: %v", m)
 	}
 }

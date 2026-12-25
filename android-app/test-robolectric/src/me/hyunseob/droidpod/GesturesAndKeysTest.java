@@ -146,7 +146,9 @@ public class GesturesAndKeysTest {
         for (Object window : new Object[] {null, "example.canvas"}) {
             List<ShadowAccessibilityService.GestureDispatch> sent = shadowOf(a.service).getGesturesDispatched();
             sent.clear();
-            JSONObject r = runWithGestures("scroll", new JSONObject().put("direction", direction).put("return_tree", false).putOpt("window", window), 1, false);
+            // Only where it goes: nothing here moves the clock for a wait after it.
+            JSONObject r = runWithGestures("scroll", new JSONObject().put("direction", direction).put("return_tree", false).put("settle", "none")
+                    .putOpt("window", window), 1, false);
             assertEquals(r.toString(), "gesture_swipe", r.getString("method"));
             GestureDescription.StrokeDescription s = sent.get(0).description().getStroke(0);
             float[] from = pathEnd(s, false), to = pathEnd(s, true);

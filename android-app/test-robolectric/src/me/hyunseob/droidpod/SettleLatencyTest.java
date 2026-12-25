@@ -806,13 +806,14 @@ public class SettleLatencyTest {
         IntentFilter pages = new IntentFilter(Intent.ACTION_MAIN);
         pages.addCategory(Intent.CATEGORY_APP_BROWSER);
         shadowOf(TestApp.app().getPackageManager()).addIntentFilterForActivity(new ComponentName(BROWSER, BROWSER + ".Main"), pages);
-        for (String what : new String[] {"suggestions", "suggestions, quick", "suggestions, first page loads", "nothing, first page loads", "cleared, first page loads", "suggestions, bar comes back", "old page kept", "old page kept, keyboard goes last", "emptied", "page goes", "other page, same title", "address typed", "dialog",
+        for (String what : new String[] {"suggestions", "suggestions, quick", "suggestions, first page loads", "nothing, first page loads", "cleared, first page loads", "suggestions, bar comes back", "old page kept", "old page kept, keyboard goes last", "old page kept, first page loads", "emptied", "page goes", "other page, same title", "address typed", "dialog",
                 "built in steps", "never named", "next field", "field stays",
                 "click", "click, quick", "click, page goes", "click, frame loads", "click, clock", "click, message", "click, message, still loading",
                 "tap", "tap, quick", "tap, page goes", "tap, frame loads", "tap, nothing loads", "tap, was loading", "tap, still loading", "tap, scrolled before", "tap, slow server", "tap, late change",
                 "back", "back, page goes"}) {
             Copies.all.clear();
             Copies.texts = true;
+            Copies.gone = false;
             boolean tap = what.startsWith("tap"), click = what.startsWith("click") || tap, back = what.startsWith("back"), message = what.contains("message");
             boolean loading = what.endsWith("still loading"), loaded = what.endsWith("was loading"), scrolled = what.endsWith("scrolled before"), slow = what.endsWith("slow server");
             // The browser keeps the old page for a back, and says of the field in it that it is there still.
@@ -901,9 +902,11 @@ public class SettleLatencyTest {
                 } else if (at >= 1200 && goes && step.compareAndSet(2, 3)) {
                     shows.accept(new Node[] {bars, progress});
                 } else if (at >= next && !what.equals("never named") && !what.equals("next field") && !what.endsWith("frame loads") && step.getAndSet(4) < 4) {
+                    Copies.gone = what.equals("old page kept, first page loads");
                     Node other = Node.of(BROWSER, "android.webkit.WebView", 0, 40, 320, 470).text(what.equals("other page, same title") ? "Search" : "12 results").add(link.text("12 found"));
                     other.info.getExtras().putInt(Copies.ID, steps ? 10 : 11);
-                    if (!what.equals("other page, same title")) reload.desc("Reload").id("toolbar_reload");
+                    // The next page is there and loads on.
+                    if (!what.equals("other page, same title") && !Copies.gone) reload.desc("Reload").id("toolbar_reload");
                     safe.click();
                     shows.accept(new Node[] {bars, reload, other});
                 } else {
@@ -925,7 +928,7 @@ public class SettleLatencyTest {
             if (!click && !back && !soon) assertEquals(what + r, "field_gone", r.optString("submit_effect"));
             if (!soon) assertFalse(what + r, hint.startsWith("The field is still there"));
         }
-        Copies.texts = false;
+        Copies.texts = Copies.gone = false;
     }
 
     /** The page before takes as long. The next back would leave that one as well. */
@@ -1412,6 +1415,8 @@ public class SettleLatencyTest {
         shadowOf(win).setFocused(true);
         shadowOf(a.service).setRootInActiveWindow(root.info);
 
+        // The first look of all loads the code for it.
+        a.service.waitFor(new JSONObject("{\"text\":\"Done\",\"return_tree\":false}"), SystemClock.uptimeMillis() + 10_000);
         long t0 = SystemClock.uptimeMillis();
         // Without explicit settle, return_tree:false skips steadyScreen and returns immediately.
         JSONObject plain = a.service.waitFor(
@@ -1621,6 +1626,8 @@ public class SettleLatencyTest {
         static final Map<Integer, Node> all = new HashMap<>();
         /** Their texts and states are read anew as well. */
         static boolean texts;
+        /** The page is gone: its nodes answer, and tell neither that they were in a page nor what they were in. */
+        static boolean gone;
         @RealObject private AccessibilityNodeInfo copy;
 
         static Node of(String cls, String role, int left, int top, int right, int bottom) {
@@ -1638,6 +1645,10 @@ public class SettleLatencyTest {
             if (n != null) n.info.getBoundsInScreen(b);
             if (n != null) copy.setBoundsInScreen(b);
             if (n != null) copy.setChecked(n.info.isChecked());
+            if (n != null && gone) {
+                copy.getExtras().remove("AccessibilityNodeInfo.chromeRole");
+                ReflectionHelpers.setField(ShadowAccessibilityNodeInfo.class, this, "parent", null);
+            }
             if (n == null || !texts || n.info == copy) return true;
             copy.setText(n.info.getText());
             copy.setStateDescription(n.info.getStateDescription());

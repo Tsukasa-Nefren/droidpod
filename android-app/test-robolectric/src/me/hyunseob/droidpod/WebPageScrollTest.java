@@ -979,7 +979,7 @@ public class WebPageScrollTest {
         }
     }
 
-    /** The short answer says as well that a page under a dialog stayed where it was. */
+    /** The short answer says as well that a page under a dialog stayed where it was, and that one that fits the screen has no more. */
     @Test
     public void theShortAnswerSaysThatAPageIsLocked() throws Exception {
         for (boolean locked : new boolean[] {true, false}) {
@@ -995,7 +995,8 @@ public class WebPageScrollTest {
             });
             JSONObject r = p.scroll("{\"return_tree\":false}");
             assertEquals(r.toString(), locked, r.has("moved") && !r.getBoolean("moved"));
-            assertFalse(r.toString(), r.has("reached_end") || r.has("screen"));
+            assertEquals(r.toString(), !locked, r.optBoolean("reached_end"));
+            assertFalse(r.toString(), r.has("screen"));
             assertEquals("gesture_swipe", r.getString("method"));
         }
     }

@@ -596,9 +596,10 @@ public class HangingAppTest {
     public void aSearchThatIsOverStandsWithoutTheHint() throws Exception {
         String find = "{\"text\":\"Nowhere\",\"settle\":\"none\"}";
         int all = 0;
-        // How many questions there are depends a little on how busy the machine is.
-        int hung = 0;
-        for (int left = 0; left < 6; left++) {
+        // How many questions there are depends a little on how busy the machine is, and on whether the code ran before.
+        int hung = 0, was = -1;
+        for (int left = 0, tries = 0; left < 6; left += left > 0 || all == was || ++tries == 10 ? 1 : 0) {
+            was = all;
             Node page = page(APP), list = page.kids().get(1);
             for (int i = 8; i < 12; i++) list.add(Node.of(APP, "android.widget.Button", 0, 50 * i, 320, 50 + 50 * i).text("Row " + i).invisible());
             live(new A11y()).app("App", page);
@@ -608,7 +609,7 @@ public class HangingAppTest {
             JSONObject r = call("find", find);
             if (left == 0) all = SlowApps.asked(APP);
             else if (SystemClock.uptimeMillis() - began >= SlowApps.NEVER) hung++;
-            assertEquals(left + ": " + r, 0, r.getInt("count"));
+            assertEquals(left + " of " + all + ": " + r, 0, r.optInt("count", -1));
             assertFalse(left + ": " + r, r.has("error_code") || r.has("hint"));
         }
         assertTrue("it did hang", hung > 1);

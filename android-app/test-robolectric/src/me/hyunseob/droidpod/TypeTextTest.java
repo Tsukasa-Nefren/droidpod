@@ -378,6 +378,103 @@ public class TypeTextTest {
         }
     }
 
+    /** Robolectric hands out copies of nodes: a field of a page that is read anew is what it is by now, or gone. */
+    @org.robolectric.annotation.Implements(AccessibilityNodeInfo.class)
+    public static class InPage extends org.robolectric.shadows.ShadowAccessibilityNodeInfo {
+        static AccessibilityNodeInfo gone;
+        @org.robolectric.annotation.RealObject private AccessibilityNodeInfo copy;
+
+        @org.robolectric.annotation.Implementation
+        protected boolean refresh() {
+            for (Node n : Focused.fields) {
+                if (copy == n.info || !n.info.getViewIdResourceName().equals(copy.getViewIdResourceName())) continue;
+                if (n.info == gone) return false;
+                copy.setText(n.info.getText());
+                copy.setFocused(n.info.isFocused());
+            }
+            return true;
+        }
+    }
+
+    /**
+     * The search field of Wikipedia's first page takes the text, and then another one stands in its place, over the page. A
+     * form or the boxes of a code go on to their next field by themselves as well, and a chat has a new one for each message.
+     */
+    @org.robolectric.annotation.Config(shadows = InPage.class)
+    @Test public void aFieldThatThePagePutsInItsPlaceIsSubmitted() throws Exception {
+        a = new A11y(Focused.class);
+        PhoneAccessibilityService.instance = a.service;
+        rpc = new RpcDispatcher(a.service);
+        for (String what : new String[] {"gone, with the text", "stays, with the text", "gone, with the text a second later", "gone, empty", "cleared, empty",
+                "gone", "stays, empty, no submit", "stays, empty, code", "stays, same code", "submit, gone, empty", "submit, stays, empty",
+                "submit, gone, with the text", "submit fails, gone, empty"}) {
+            Node stand = field(MAIL, 0, 60, 320, 100, ""), real = field(MAIL, 0, 0, 320, 50, "");
+            List<String> entered = new ArrayList<>();
+            boolean late = what.startsWith("submit"), other = !what.equals("gone"), code = what.endsWith("code"), submit = !what.endsWith("no submit");
+            String text = code ? "7" : "Galaxy";
+            Runnable open = () -> {
+                stand.info.setFocused(false);
+                if (what.contains("gone")) InPage.gone = stand.info;
+                if (what.startsWith("cleared")) stand.text("");
+                if (other) real.focus();
+                if (what.endsWith("with the text") || what.endsWith("same code")) real.text(text);
+                if (what.endsWith("a second later")) after(1000, () -> real.text(text));
+            };
+            for (Node n : new Node[] {stand, real}) {
+                n.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "searchBox");
+                n.info.setFocused(false);
+                n.info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER);
+                shadowOf(n.info).setOnPerformActionListener((action, args) -> {
+                    if (action == AccessibilityNodeInfo.ACTION_FOCUS) n.focus();
+                    if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
+                        n.text(args.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE).toString());
+                        if (!late) open.run();
+                    }
+                    if (action == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId()) {
+                        if (late) open.run();
+                        if (what.startsWith("submit fails")) return false;
+                        entered.add(n == stand ? "stand" : "real");
+                    }
+                    return true;
+                });
+            }
+            stand.id("stand");
+            real.id("real");
+            InPage.gone = null;
+            Focused.fields.clear();
+            java.util.Collections.addAll(Focused.fields, stand, real);
+            Node page = Node.of(MAIL, "android.webkit.WebView", 0, 0, 320, 470).text("Encyclopedia");
+            page.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "rootWebArea");
+            a.clear().app("Encyclopedia", page.add(real, stand));
+            long start = SystemClock.uptimeMillis();
+            JSONObject r = dispatch("type", "{\"target\":{\"res_id\":\"stand\"},\"text\":\"" + text + "\",\"return_tree\":" + !what.startsWith("stays, ")
+                    + (submit ? ",\"submit\":true}" : "}"));
+            long took = SystemClock.uptimeMillis() - start;
+            for (Thread t : later) t.join(5000);
+            later.clear();
+            assertEquals(what + r, "sent", r.optString("outcome"));
+            boolean along = !late && what.contains("with the text"), fails = what.startsWith("submit fails");
+            boolean stays = what.startsWith("stays, empty") || code;
+            assertEquals(what + r, along ? "[real]" : late && !fails || stays && submit ? "[stand]" : "[]", entered.toString());
+            if (submit) assertEquals(what + r, !entered.isEmpty(), r.getBoolean("submit_sent"));
+            String hint = r.optString("hint");
+            if (along) {
+                assertEquals(what + r, "real", r.getJSONObject("field").getString("res_id"));
+                assertEquals(what + r, text, r.getString("value"));
+                assertTrue(what + r, r.getBoolean("value_matches"));
+            } else {
+                assertFalse(what + r, r.has("field"));
+                // Nothing went out, so that the text belongs there.
+                assertEquals(what + r, what.endsWith("empty") && (!late || fails) && !stays, hint.contains("If it is empty, type there"));
+                assertEquals(what + r, !other, hint.contains("while the text went in"));
+                assertEquals(what + r, what.equals("submit, gone, with the text"), hint.contains("has the cursor and your text now"));
+                if (what.equals("submit, stays, empty")) assertTrue(what + r, hint.contains("do not type it again"));
+                if (what.equals("submit, gone, empty")) assertEquals(what + r, "", hint);
+                if (!submit) assertTrue(what + " took " + took, took < 1500);
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- the submit and the connection it goes through
 
     private final List<Thread> later = new ArrayList<>();

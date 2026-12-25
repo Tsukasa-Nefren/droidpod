@@ -131,7 +131,7 @@ final class Visibility {
         node.getBoundsInScreen(b);
         if (b.isEmpty()) {
             return looks.holders.contains(node) || isAbove(node, b) && (runsOut(node, looks) || holdsFloat(node, b, looks))
-                    || (at < FIRST_BOXES || at >= parent.getChildCount() - LAST_BOXES) && holdsFixed(node, looks);
+                    || (at < FIRST_BOXES || at >= parent.getChildCount() - LAST_BOXES) && holdsFixed(node, b, looks);
         }
         // A page's own root, right inside the WebView, has the same class name but is not the host.
         if (is(node, WEB_VIEW)) return is(parent, WEB_VIEW);
@@ -155,7 +155,7 @@ final class Visibility {
      * hundred, each as high as a frame, and every question to the browser takes time. The frames come before them.
      */
     static Looks looks() {
-        return new Looks(60, 120);
+        return new Looks(60, 60);
     }
 
     /** For a walk that is repeated until the screen is at rest: what hangs out of a section moves with the page, and a bar rests. */
@@ -179,12 +179,22 @@ final class Visibility {
     private static final int FIRST_BOXES = 4, LAST_BOXES = 8;
     /** So many parts of one box are asked for, and on each level of it so many from either end. */
     private static final int MAX_FIXED = 8, ENDS = 2;
+    /**
+     * Such a box is no higher than the bar it holds the place of, and most often has no height at all, or it is a footer. The
+     * sections of a long text are higher, and each question costs a millisecond.
+     */
+    private static final int MAX_BOX = 1000;
 
     /** A section with some lines beside such a box is higher than this. Many a page has dozens of small ones, with few parts. */
     private static final int MIN_SECTION = 100, SMALL_PARTS = 8;
     /** Nothing hangs out of these, and a page has hundreds of them. */
     private static final java.util.Set<String> TEXTS = new java.util.HashSet<>(java.util.Arrays.asList(
             "paragraph", "heading", "link", "button", "staticText", "listItem", "row", "cell", "gridCell"));
+
+    /** Nor is a bar in these. */
+    private static final java.util.Set<String> CONTENTS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "figure", "figcaption", "image", "blockquote", "code", "pre", "math", "mathMLMath", "grid", "listBox", "note", "term", "definition",
+            "descriptionList", "descriptionListTerm", "descriptionListDetail", "superscript", "subscript", "strong", "emphasis", "mark", "time"));
 
     /** What hangs out of a section is hardly ever higher than some screens. */
     private static final int MAX_FLOAT = 7000;
@@ -209,8 +219,8 @@ final class Visibility {
      * notice that the page keeps in its place there. The box holds the place that the header has in the text, which
      * scrolls away, or stands at the end of the page. What such a bar covers calls itself visible.
      */
-    private static boolean holdsFixed(AccessibilityNodeInfo node, Looks looks) {
-        if (looks.fixed <= 0 || !TouchPoint.ofChrome(node)) return false;
+    private static boolean holdsFixed(AccessibilityNodeInfo node, Rect place, Looks looks) {
+        if (looks.fixed <= 0 || bottom(node, place) - top(node, place) > MAX_BOX || !TouchPoint.ofChrome(node)) return false;
         int left = Math.min(MAX_FIXED, looks.fixed);
         looks.fixed -= left;
         List<AccessibilityNodeInfo> boxes = new ArrayList<>();
@@ -222,7 +232,8 @@ final class Visibility {
         boolean is = false;
         for (int at = 0; !is && at < boxes.size(); at++) {
             AccessibilityNodeInfo box = boxes.get(at);
-            if (box.isScrollable() || TEXTS.contains(TouchPoint.role(box))) continue;
+            String role = TouchPoint.role(box);
+            if (box.isScrollable() || TEXTS.contains(role) || CONTENTS.contains(role)) continue;
             for (int i = 0, count = box.getChildCount(); !is && i < count && left > 0; i++) {
                 if (i == ENDS) i = Math.max(i, count - ENDS);
                 left--;
