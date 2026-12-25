@@ -9525,10 +9525,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     /**
      * @param webOnly not into the address bar, which has no text either while the page still says that its field has the focus
-     * @param over type over all that is there ({@link ImeEditor#typeOver}), and tell here whether a text was deleted for it; or null
+     * @param over type over all that is there ({@link ImeEditor#typeOver}), and add here what was deleted for it; or null
      */
     private String[] typeByKeyboard(AccessibilityNodeInfo target, AccessibilityNodeInfo holder, boolean words, ImeEditor previous,
-            String text, boolean append, boolean atCursor, String replace, String shown, long deadline, long[] sentAt, boolean webOnly, boolean[] over)
+            String text, boolean append, boolean atCursor, String replace, String shown, long deadline, long[] sentAt, boolean webOnly, List<String> over)
             throws BridgeException {
         AccessibilityNodeInfo owner = holder != null ? holder : target;
         String[] around = {null, null, null};
@@ -9544,9 +9544,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     if (over != null) {
                         try {
                             // The page can have put another editor in the place of the one whose text was deleted.
-                            around[0] = e.typeOver(text, over[0] ? "" : shown, check);
+                            around[0] = e.typeOver(text, over.isEmpty() ? shown : "", check);
                         } finally {
-                            over[0] |= e.deleted();
+                            over.addAll(e.deleted());
                         }
                     } else around[0] = words && replace == null ? e.typeAtCursor(text, append || atCursor, append, shown, check)
                             : atCursor ? e.insert(text, shown, check)
@@ -9558,7 +9558,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 });
             } catch (BridgeException ex) {
                 // Whatever stops it now, such as a pause: the old text is gone.
-                if (over != null && over[0] && !BridgeException.UNKNOWN.equals(ex.outcome)) throw onlyDeleted(ex);
+                if (over != null && !over.isEmpty() && !BridgeException.UNKNOWN.equals(ex.outcome)) throw onlyDeleted(ex);
                 if (!BridgeException.NOT_SENT.equals(ex.outcome) || !(ex.code.startsWith("ime_")
                         || (ex.code.endsWith("_unsupported") && !ex.extra.has("hint")))) throw ex;
                 why = ex;
@@ -9567,7 +9567,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             }
         }
         if (around[0] != null) return around;
-        if (over != null && over[0]) throw onlyDeleted(why);
+        if (over != null && !over.isEmpty()) throw onlyDeleted(why);
         throw keyboardOnly(target, append, atCursor, replace, why);
     }
 
@@ -9585,17 +9585,25 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     /**
      * The editor in field that takes the text. Some pages put an element around their editor that calls itself a field, too: it shows
-     * the same text and takes none.
+     * the same text, now and then a moment late, and takes none.
      */
     private AccessibilityNodeInfo innerEditor(AccessibilityNodeInfo field) {
         AccessibilityNodeInfo[] in = {null};
         int[] fields = {0};
-        walk(field, n -> {
+        boolean all = walk(field, n -> {
             if (n.equals(field) || !n.isEditable()) return true;
             in[0] = n;
             return ++fields[0] < 2;
         }, now() + 500);
-        return fields[0] == 1 && in[0].isVisibleToUser() && !isPasswordNode(in[0]) && EditorText.same(realText(in[0]), realText(field)) ? in[0] : field;
+        if (!all || fields[0] != 1 || !in[0].isVisibleToUser() || isPasswordNode(in[0]) || !isPageEditor(in[0])) return field;
+        String own = realText(field), its = realText(in[0]);
+        if (EditorText.same(its, own)) return in[0];
+        Rect b = new Rect(), part = new Rect();
+        field.getBoundsInScreen(b);
+        in[0].getBoundsInScreen(part);
+        boolean fills = part.intersect(b) && 2L * part.width() * part.height() > (long) b.width() * b.height();
+        // A real editor has the text of what is in it, such as a block of code, among its own.
+        return fills && !EditorText.holds(own, its) ? in[0] : field;
     }
 
     /**
@@ -9603,7 +9611,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * it: a translator translates nothing then, and others put back what they know. Null when the keyboard is not in it.
      */
     private String[] typeOver(AccessibilityNodeInfo target, ImeEditor previous, String text, String shown, SettleMode settleMode,
-            long deadline, long[] sentAt, JSONObject touched, boolean[] deleted) throws Exception {
+            long deadline, long[] sentAt, JSONObject touched, List<String> deleted) throws Exception {
         if (text.length() >= MAX_TYPED || sameAppBeside(target)) return null;
         try {
             if (!waitWebEditor(target, previous, 400)) {
@@ -9766,7 +9774,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         BridgeException covered = null;
         for (int i = 0; b != null && i < 3; i++) {
             TouchPoint point = freePoint(place, b, i);
-            if (point == null) continue;
+            // In a text there can be a link.
+            if (point == null || point.unsure && place.equals(field) && !EditorText.blank(realText(field))) continue;
             Aim aim;
             try {
                 aim = new Aim(true, false).at(point.x, point.y, field.getWindowId());
@@ -9795,11 +9804,25 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 .put("error", e.getMessage().replaceFirst("\\.?$", ". The place around the field was touched, but no text was typed."));
     }
 
+    /** What a field held of which shown was to be seen: an editor for code shows the next lines only when those before are deleted. */
+    private static String allBefore(String shown, List<String> deleted) {
+        return deleted.size() < 2 ? shown : shown + "\n" + String.join("\n", deleted.subList(1, deleted.size()));
+    }
+
+    /** Whether an editor of a page lies in something that scrolls, but not the page: one for code can hold more than it shows then. */
+    private static boolean scrollsIn(AccessibilityNodeInfo field) {
+        AccessibilityNodeInfo n = Ask.parent(field);
+        for (int up = 0; up < 4 && n != null && TouchPoint.ofChrome(n) && !"rootWebArea".equals(TouchPoint.role(n)); up++, n = Ask.parent(n)) {
+            if (n.isScrollable()) return true;
+        }
+        return false;
+    }
+
     /** e, with what the field held when it stopped halfway: that is gone by then, and this is the only copy. */
-    private static BridgeException withValueBefore(BridgeException e, String valueBefore) throws Exception {
+    private static BridgeException withValueBefore(BridgeException e, String valueBefore, boolean part) throws Exception {
         if (!BridgeException.UNKNOWN.equals(e.outcome) || valueBefore.trim().isEmpty()) return e;
         JSONObject had = new JSONObject();
-        putText(had, "value_before", valueBefore, LongText.mayBeCut(valueBefore), 20000, null);
+        putText(had, "value_before", valueBefore, part || LongText.mayBeCut(valueBefore), 20000, null);
         for (Iterator<String> k = had.keys(); k.hasNext(); ) {
             String key = k.next();
             e.put(key, had.get(key));
@@ -10021,9 +10044,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         .put("screen", screen);
             }
         }
-        if (text != null && !found.isFocused() && isPageEditor(found)) found = innerEditor(found);
-        AccessibilityNodeInfo target = whenEnabled(found, "The field", targetSel != null
+        found = whenEnabled(found, "The field", targetSel != null
                 ? () -> inNamed(targetWin, resolveSelector(targetSel, false, true, p), false) : null);
+        AccessibilityNodeInfo target = text != null && !found.isFocused() && isPageEditor(found) ? innerEditor(found) : found;
 
         // Typing has no touch point; the cursor only goes to the field it is about to fill.
         aimCursorAt(target, true, waitCursor(settleMode));
@@ -10127,8 +10150,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
             args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText);
             long[] sentAt = new long[1];
             String[] around = null;
-            boolean over = false, unheard = false;
-            boolean[] deleted = {false};
+            boolean over = false, unheard = false, part = false;
+            List<String> deleted = new ArrayList<>();
             if (byKeyboard) {
                 around = typeByKeyboard(target, holder, words, previous, text, append, atCursor, replace, valueBefore, deadline, sentAt);
             } else if (catcher) {
@@ -10154,12 +10177,13 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     guardInput(false);
                     recheckScreen();
                 }
-            } else if (inWeb && !append && place == null && !password && !drawn && !words && (text.isEmpty() || !EditorText.blank(text))
+            } else if (inWeb && (!append || EditorText.blank(valueBefore)) && place == null && !password && !drawn && !words && (text.isEmpty() || !EditorText.blank(text))
                     && target.isFocused() && isPageEditor(target)) {
+                part = scrollsIn(target);
                 try {
                     around = typeOver(target, previous, text, valueBefore, settleMode, deadline, sentAt, touched, deleted);
                 } catch (BridgeException e) {
-                    throw withValueBefore(e, valueBefore);
+                    throw withValueBefore(e, allBefore(valueBefore, deleted), part);
                 }
                 over = around != null;
                 unheard = !over && !isTextarea(target);
@@ -10208,7 +10232,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                                 : opensAnother(target, focusedBefore) ? OTHER_FIELD_HINT : "Nothing was typed. Tap the field and repeat the call.").withScreen();
                     }
                 } catch (BridgeException e) {
-                    throw append ? e : withValueBefore(e, valueBefore);
+                    throw append ? e : withValueBefore(e, valueBefore, false);
                 } finally {
                     if (turn) gestureLock.unlock();
                 }
@@ -10265,12 +10289,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
                                 && expected.startsWith(shown.substring(0, Math.max(0, shown.length() - 2)));
                         if (!matches && !append && place == null) fields = fieldsHolding(target, shown, expected);
                     } else {
-                        inTree = over ? EditorText.isAll(value, text) : EditorText.shows(value, around[0], seen ? valueBefore : null);
+                        inTree = over ? EditorText.isAll(value, text, valueBefore) : EditorText.shows(value, around[0], seen ? valueBefore : null);
                         boolean still = value.equals(last);
                         last = value;
                         // Such an editor can throw away what the keyboard has typed, too.
-                        if ((keys || over && seen) && EditorText.blank(value)) arrived = false;
-                        arrived = arrived || inTree || active != null && (over ? active.holds(text) : active.shows(around[0], seen ? around[1] : null));
+                        if (keys || over) arrived = false;
+                        arrived = arrived || inTree || active != null && (text.isEmpty() || !active.unsure()) && (over ? active.holds(text, valueBefore) : active.shows(around[0], seen ? around[1] : null));
                         boolean told = seen || (replace == null && text.isEmpty());
                         matches = arrived && told;
                         endUnseen = arrived && !told;
@@ -10368,8 +10392,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
             unverified = password || endUnseen;
             // After a replacement or an addition that worked the old text is still in the field. Otherwise this may
             // be the only copy left of what the call replaced.
-            if (!password && (around == null || deleted[0]) && !valueBefore.trim().isEmpty() && ((place == null && !append) || !matches)) {
-                putText(out, "value_before", valueBefore, LongText.mayBeCut(valueBefore), append ? 2000 : 20000, null);
+            if (!password && (around == null || !deleted.isEmpty()) && !valueBefore.trim().isEmpty() && ((place == null && !append) || !matches)) {
+                putText(out, "value_before", allBefore(valueBefore, deleted), part || LongText.mayBeCut(valueBefore), append ? 2000 : 20000, null);
             }
             out.put("outcome", BridgeException.SENT);
         }

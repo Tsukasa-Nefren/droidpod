@@ -243,8 +243,8 @@ final class TouchPoint {
             Boolean over = PhoneAccessibilityService.drawnOver(n, target);
             if (over == null && holds(target, n)) {
                 Rect part = new Rect(places.get(i));
-                // A control that fills most of the target is what the target is there for: a link in its list item.
-                if (!inside || !part.intersect(all) || area(part) * 2 > area(all)) continue;
+                // A control that fills most of the target is what the target is there for: a link in its list item. In a text it is a card.
+                if (!inside || !part.intersect(all) || area(part) * 2 > area(all) && !(target.isEditable() && SINGLE.contains(role(n)))) continue;
             } else if (over == null ? !web : !over || !isAnother(n, places.get(i))) {
                 continue;
             }

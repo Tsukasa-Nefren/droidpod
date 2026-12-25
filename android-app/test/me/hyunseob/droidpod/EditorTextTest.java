@@ -8,6 +8,19 @@ final class EditorTextTest {
         sameField();
         shows();
         place();
+        isAll();
+    }
+
+    private static void isAll() {
+        String old = "The rooms are booked, the food is ordered and the invitations went out on Monday. See you there, and bring a friend along.";
+        Check.that(EditorText.isAll("Hi\nsee you", "Hi\n\nsee  you\n", "Old"), "blank lines and spaces may be missing");
+        Check.that(EditorText.isAll("Hi\nsee\nyou", "Hi\nsee you", "Old"), "a line may be folded");
+        Check.that(!EditorText.isAll("Hisee you", "Hi\nsee you", "Old") && !EditorText.isAll("Hi see you", "Hi\nsee you", "Old"), "a line break is lost");
+        Check.that(!EditorText.isAll("Hi", "Hi\nsee you", "Old"), "a part is missing");
+        Check.that(EditorText.isAll("", "", "Old") && !EditorText.isAll("Old", "", "Old"), "emptied");
+        Check.that(EditorText.isAll(old, "Dear Anna,\n" + old, "Other"), "an editor for code shows the end");
+        Check.that(!EditorText.isAll(old, "Dear Anna,\n" + old, old), "only the old text is there");
+        Check.that(!EditorText.isAll(old.replace("Monday. ", "Monday."), "Dear Anna,\n" + old.replace("Monday. ", "Monday.\n"), "Other"), "a line break is lost in the end");
     }
 
     private static void words() {

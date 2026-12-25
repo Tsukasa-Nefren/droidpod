@@ -53,7 +53,7 @@ public class KeyboardInsertTest {
         /** What it puts behind a text with line breaks by itself. */
         String extra = "";
         final List<String> steps = new ArrayList<>();
-        Runnable onStep = () -> { }, onSelect = () -> { }, onRead = () -> { }, onDelete = () -> { };
+        Runnable onStep = () -> { }, onSelect = () -> { }, onRead = () -> { }, onDelete = () -> { }, onEnter;
 
         Editor(String text) {
             this.text = text;
@@ -92,6 +92,8 @@ public class KeyboardInsertTest {
                 text = text.substring(0, start) + text.substring(end);
                 end = start;
                 onDelete.run();
+            } else if (e.getKeyCode() == KeyEvent.KEYCODE_ENTER && onEnter != null) {
+                onEnter.run();
             } else if (e.getKeyCode() == KeyEvent.KEYCODE_ENTER && e.isShiftPressed()) {
                 text = text.substring(0, start) + "\n" + text.substring(end);
                 start = ++end;
@@ -299,14 +301,13 @@ public class KeyboardInsertTest {
             assertEquals(what, opens ? "[Nice weather]" : "[]", editor.steps.toString());
         }
         // One that holds text, too, but not where a link would be touched.
-        for (String what : new String[] {"words", "link", "stays closed"}) {
-            boolean opens = what.equals("words"), link = what.equals("link");
+        for (String what : new String[] {"words", "links", "card", "stays closed"}) {
+            boolean opens = what.equals("words"), card = what.equals("card"), link = what.equals("links") || card;
             web("Old words", true);
             Live.field = field.info;
             Node box = field;
-            // Side by side: one that is as large as the editor is what the others lie on.
-            for (int x = 0; link && x < 320; x += 80) {
-                Node part = Node.of(APP, "android.view.View", x, 0, x + 80, 400).text("Old words").click();
+            for (int x = 0; link && x < 320; x += card ? 320 : 80) {
+                Node part = Node.of(APP, "android.view.View", x, 0, x + (card ? 320 : 80), 400).text("Old words").click();
                 part.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "link");
                 field.add(part);
             }
@@ -393,16 +394,137 @@ public class KeyboardInsertTest {
         }
     }
 
+    /** Some editors keep only the first line. What the key for a new line does then nobody knows: a chat can send what is there. */
+    @Test public void aLineBreakThatDoesSomethingElseEndsIt() throws Exception {
+        for (String what : new String[] {"sends", "sends late", "does nothing", "blank first line", "one line only"}) {
+            for (String how : new String[] {"", ",\"at_cursor\":true", ",\"append\":true"}) {
+                boolean blank = what.startsWith("blank"), one = what.startsWith("one");
+                kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+                web(how.contains("append") ? "Dear Anna, " : "", true);
+                if (one) {
+                    EditorInfo info = new EditorInfo();
+                    info.packageName = APP;
+                    info.inputType = InputType.TYPE_CLASS_TEXT | kind;
+                    ReflectionHelpers.setField(a.service, "currentEditor", new ImeEditor(info, () -> InputPauseGuard.beforeInput(a.service), editor));
+                }
+                Node box = field;
+                List<String> messages = new ArrayList<>();
+                int[] reads = {0};
+                Runnable send = () -> {
+                    messages.add(editor.text);
+                    editor.text = "";
+                    editor.start = editor.end = 0;
+                    box.text("");
+                };
+                editor.onStep = () -> {
+                    String last = editor.steps.get(editor.steps.size() - 1);
+                    if (last.contains("\n")) editor.text = editor.text.substring(0, editor.text.indexOf('\n'));
+                    editor.start = editor.end = editor.text.length();
+                    box.text(editor.text);
+                };
+                editor.onEnter = () -> {
+                    if (what.equals("sends")) send.run();
+                    if (what.equals("sends late")) reads[0] = 1;
+                };
+                editor.onRead = () -> {
+                    if (reads[0] > 0 && ++reads[0] == 4) send.run();
+                };
+                JSONObject r = type("{\"text\":\"" + (blank ? "\\nsee you" : "Hi\\nsee you\\nbye") + "\"" + how + "}");
+                String told = what + how + r + editor.steps + messages;
+                assertTrue(told, messages.size() <= 1);
+                assertFalse(told, editor.steps.contains("bye"));
+                if (blank || one) {
+                    assertFalse(told, editor.steps.contains("" + KeyEvent.KEYCODE_ENTER));
+                    assertFalse(told, Boolean.TRUE.equals(r.opt("value_matches")));
+                } else {
+                    assertEquals(told, "unknown", r.getString("outcome"));
+                    assertTrue(told, r.getString("error").startsWith("Only a part of the text was typed"));
+                }
+            }
+        }
+    }
+
+    /** An editor for code gives the lines on screen, and the next ones once those are deleted: the answer has them all. */
+    @Test public void allThatWasDeletedIsInTheAnswer() throws Exception {
+        for (boolean ends : new boolean[] {true, false}) {
+            kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+            web("line one", true);
+            Node box = field;
+            Node scroller = Node.of(APP, "android.view.View", 0, 0, 320, 400).scroll().add(field);
+            scroller.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "genericContainer");
+            a.clear().app("Editor", scroller);
+            editor.selectsAll = true;
+            int[] screens = {0};
+            editor.onDelete = () -> {
+                if (++screens[0] < 3 || !ends) editor.text = "line " + (screens[0] + 1);
+                box.text(editor.text);
+            };
+            editor.onStep = () -> box.text(editor.text);
+            JSONObject r = type("{\"text\":\"let b = 2\"}");
+            assertEquals(r.toString(), ends ? "sent" : "unknown", r.getString("outcome"));
+            assertEquals(r.toString(), "line one\nline 2\nline 3", r.getString("value_before"));
+            assertTrue(r.toString(), r.getBoolean("value_before_may_be_cut"));
+            if (!ends) assertTrue(r.toString(), r.getString("error").startsWith("The old text is deleted at least in part"));
+            if (ends) assertEquals("let b = 2", editor.text);
+        }
+    }
+
+    /** The page can put its text back a moment after it took the new one, while the tree still shows the old one, or drop line breaks. */
+    @Test public void whatThePageTakesBackIsNotThere() throws Exception {
+        String old = "The rooms are booked, the food is ordered and the invitations went out on Monday. See you there, and bring a friend along.";
+        for (String what : new String[] {"puts back", "cuts", "greeting", "one line"}) {
+            kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+            web(old, true);
+            Node box = field;
+            editor.selectsAll = true;
+            int[] reads = {0};
+            String text = what.equals("greeting") ? "Dear Anna, " + old : what.equals("one line") ? "First\nSecond" : "Something else";
+            editor.onStep = () -> {
+                reads[0] = 1;
+                if (what.equals("one line")) editor.text = "First Second";
+                if (what.equals("greeting")) editor.text = old;
+                editor.start = editor.end = editor.text.length();
+                if (what.equals("one line")) box.text(editor.text);
+            };
+            editor.onRead = () -> {
+                if (reads[0] == 0 || ++reads[0] != 4 || what.equals("one line")) return;
+                editor.text = what.equals("cuts") ? "Something" : old;
+                editor.start = editor.end = editor.text.length();
+            };
+            JSONObject r = type(new JSONObject().put("text", text).put("submit", true).toString());
+            assertFalse(what + r, r.getBoolean("value_matches"));
+            assertFalse(what + r, r.optBoolean("submit_sent"));
+        }
+    }
+
+    /** The keyboard finds nothing where the tree shows a text: only the tree can tell then that the new one is in. */
+    @Test public void aKeyboardThatMayBeInAnotherFieldProvesNothing() throws Exception {
+        for (boolean shows : new boolean[] {true, false}) {
+            kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+            web("Old words", true);
+            Node box = field;
+            editor.text = "";
+            editor.start = editor.end = 0;
+            editor.onStep = () -> {
+                if (shows) box.text(editor.text);
+            };
+            JSONObject r = type("{\"text\":\"New words\"}");
+            assertEquals(r.toString(), shows, r.getBoolean("value_matches"));
+        }
+    }
+
     /** A code editor in a frame that calls itself a field, too. The frame takes no text; two fields in it are fields of their own. */
     @Test public void theFieldAroundAnEditorIsNotTheEditor() throws Exception {
-        for (String what : new String[] {"frame", "other text", "two fields"}) {
-            boolean frame = what.equals("frame");
+        for (String what : new String[] {"frame", "frame, late", "small field", "document", "input", "two fields"}) {
+            boolean frame = what.startsWith("frame"), small = what.equals("small field");
             kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
             web("let a = 1", true);
             editor.selectsAll = true;
             Node inner = field;
             editor.onStep = () -> inner.text(editor.text);
-            Node around = Node.of(APP, "android.widget.EditText", 0, 0, 320, 420).edit().desc("Code").text(what.equals("other text") ? "Title" : "let a = 1").add(inner);
+            Node around = Node.of(APP, "android.widget.EditText", 0, 0, 320, 420).edit().desc("Code").text(small || what.endsWith("late") || what.equals("input") ? "Title" : what.equals("document") ? "Title\nlet a = 1\nThe end" : "let a = 1").add(inner);
+            if (what.equals("input")) inner.inputType(InputType.TYPE_CLASS_TEXT);
+            if (small) inner.info.setBoundsInScreen(new Rect(0, 0, 320, 100));
             around.info.setMultiLine(true);
             around.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "textField");
             around.info.getExtras().putCharSequence("AccessibilityNodeInfo.cssDisplay", "inline-block"); // so that nothing is touched
@@ -905,8 +1027,19 @@ public class KeyboardInsertTest {
         assertEquals("set_text", type("{\"text\":\" tickets\",\"append\":true}").optString("method"));
         assertEquals("train tickets", editor.text);
         web("", true);
+        field.info.getExtras().putCharSequence("AccessibilityNodeInfo.cssDisplay", "inline-block"); // a textarea
         assertEquals("set_text", type("{\"text\":\"Hello\",\"append\":true}").optString("method"));
         assertEquals("a whole new text", set, sent.toString());
+        // An editor of the page itself would not hear of it.
+        int was = kind;
+        kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+        web("", true);
+        Node box = field;
+        editor.onStep = () -> box.text(editor.text);
+        assertEquals("ime_insert", type("{\"text\":\"Hello\",\"append\":true}").optString("method"));
+        assertEquals("Hello", editor.text);
+        assertEquals("[]", sent.toString());
+        kind = was;
         web(DRAFT, true);
         field.info.getExtras().putCharSequence("AccessibilityNodeInfo.cssDisplay", "inline-block"); // a textarea
         assertEquals("set_text", type("{\"text\":\"Hello\"}").optString("method"));

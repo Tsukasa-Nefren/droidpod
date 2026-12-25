@@ -1157,7 +1157,9 @@ the answer of a `phone_update` whose access ended while it asked GitHub.
   text from the keyboard (`method: "ime_insert"`) as from a person: what is there is selected, deleted (`value_before` has it) and typed
   over. Where only a finger opens the keyboard, it is touched first (`touched`), beside the links and buttons in it. When the keyboard does
   not reach it, or from 20,000 characters on, the text is set as in any other field, and a `hint` says that the page may not know of it. If something stops the call between the two steps, `outcome` is `unknown`
-  and the `error` says that the old text is deleted.
+  and the `error` says that the old text is deleted. An editor for code shows only the lines on the screen, so `value_before` can lack the
+  others (`value_before_may_be_cut`): read them first if they matter. Where such an editor keeps only the first line of a text, the others follow one by one with
+  Shift+Enter; when the page does something else with that key, such as sending the message, the call stops at once (`unknown`).
   A field for a number, a date or a time refuses any other text; the `hint` says so.
   A page with one box per digit moves the rest of a login code on to the next boxes. When all fields from the
   named one to the end of its row hold exactly the text together, `value_matches` is `true`, `value` is all of it

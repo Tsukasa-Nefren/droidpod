@@ -99,10 +99,34 @@ final class EditorText {
         return bare(a).equals(bare(b));
     }
 
-    /** Whether shown is all of text, or a good part up to its end where an editor for code shows no more. Spaces do not count. */
-    static boolean isAll(CharSequence shown, CharSequence text) {
+    /** Whether whole has part in it. Spaces do not count. */
+    static boolean holds(CharSequence whole, CharSequence part) {
+        return bare(whole).contains(bare(part));
+    }
+
+    /**
+     * Whether shown is all of text with its line breaks, or a good part up to its end where an editor for code shows no more. Spaces
+     * and blank lines do not count.
+     *
+     * @param was what was there before: the same again is no such part, also when text ends with it
+     */
+    static boolean isAll(CharSequence shown, CharSequence text, CharSequence was) {
         String a = bare(shown), b = bare(text);
-        return a.equals(b) || a.length() >= 2 * PROOF && b.endsWith(a);
+        return (a.equals(b) || a.length() >= 2 * PROOF && b.endsWith(a) && !same(shown, was)) && keepsLines(shown, text);
+    }
+
+    /** Whether there is a line break in shown wherever text has one, for a shown that is text or its end. It may have more of them. */
+    private static boolean keepsLines(CharSequence shown, CharSequence text) {
+        int i = shown.length() - 1, j = text.length() - 1;
+        for (boolean first = true; ; first = false) {
+            boolean is = false, has = false;
+            for (; i >= 0 && !counts(shown.charAt(i)); i--) is |= shown.charAt(i) == '\n';
+            for (; j >= 0 && !counts(text.charAt(j)); j--) has |= text.charAt(j) == '\n';
+            if (i < 0 || j < 0) return true;
+            if (has && !is && !first) return false;
+            i--;
+            j--;
+        }
     }
 
     /**
