@@ -30,7 +30,12 @@ final class LocalLinkTest {
         final AtomicInteger ran = new AtomicInteger();
 
         Receiver(String secret) throws Exception {
-            link = new LocalLink(secret);
+            this(new LocalLink(secret), null);
+        }
+
+        /** @param answer in place of the echo */
+        Receiver(LocalLink link, LocalLink.Answer answer) throws Exception {
+            this.link = link;
             server = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
             Thread t = new Thread(() -> {
                 while (!server.isClosed()) {
@@ -39,7 +44,7 @@ final class LocalLinkTest {
                         sock.setSoTimeout(3000);
                         link.serve(sock, (method, path, body) -> {
                             ran.incrementAndGet();
-                            return new LocalLink.Answer(202, utf8(method + " " + path + " " + new String(body, StandardCharsets.UTF_8)));
+                            return answer != null ? answer : new LocalLink.Answer(202, utf8(method + " " + path + " " + new String(body, StandardCharsets.UTF_8)));
                         });
                     } catch (Exception ignored) {
                     }
@@ -108,6 +113,20 @@ final class LocalLinkTest {
         }
         Check.that(refused, "the vector must not open under another secret");
         Check.eq(LinkVector.EVENT_TAG, LocalLink.eventTag("test-secret"), "event tag vector");
+
+        // A phone without the memory for the whole answer still says what became of the request.
+        for (boolean brief : new boolean[] {true, false}) {
+            LocalLink full = new LocalLink("secret") {
+                @Override byte[] seal(String aad, byte[] plaintext) throws GeneralSecurityException {
+                    if (plaintext.length > 1000) throw new OutOfMemoryError();
+                    return super.seal(aad, plaintext);
+                }
+            };
+            try (Receiver recv = new Receiver(full, new LocalLink.Answer(200, new byte[2000], brief ? () -> utf8("sent") : null))) {
+                LocalLink.Answer a = new LocalLink("secret").call(recv.base(), "POST", "/rpc", utf8("{}"), 1000, 3000);
+                Check.eq((brief ? 200 : 500) + (brief ? "sent" : ""), a.status + new String(a.body, StandardCharsets.UTF_8), "no memory to seal it");
+            }
+        }
 
         try (Receiver recv = new Receiver("secret")) {
             LocalLink sender = new LocalLink("secret");

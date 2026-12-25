@@ -35,7 +35,7 @@ public class DirectInputTest {
         int reads, writes, submits, start = 2, end = 2, offset;
         boolean ignoreSelection, ignoreCommit;
         int nullAt;
-        Runnable onRead, onCommit;
+        Runnable onRead, onCommit, onSelectAll;
         /** What the app makes of the text on its next frame; until then the editor repeats what it was sent. */
         String accepted;
         long frameAt;
@@ -43,6 +43,7 @@ public class DirectInputTest {
         boolean undoesQuickMoves, undone;
         long selectedAllAt;
 
+        public boolean open() { return nullAt == 0 || reads < nullAt; }
         public SurroundingText read(int limit) {
             reads++;
             if (onRead != null) onRead.run();
@@ -56,6 +57,7 @@ public class DirectInputTest {
             return new SurroundingText(value, start, end, offset);
         }
         public void selectAll() {
+            if (onSelectAll != null) onSelectAll.run();
             if (ignoreSelection) return;
             start = value.length();
             end = 0;
@@ -76,8 +78,9 @@ public class DirectInputTest {
             frameAt = SystemClock.uptimeMillis() + 50;
             if (ignoreCommit) return;
             if (undone) undoMove();
-            value = value.substring(0, Math.min(start, end)) + text + value.substring(Math.max(start, end));
-            start = end = value.length();
+            int at = Math.min(start, end);
+            value = value.substring(0, at) + text + value.substring(Math.max(start, end));
+            start = end = at + text.length();
             if (onCommit != null) onCommit.run();
         }
         public void submit(int action) {
@@ -122,6 +125,12 @@ public class DirectInputTest {
                 .put("submit", true).put("return_tree", false);
     }
 
+    /** An editor without text, the only one that takes a text without append. */
+    private void empty() {
+        connection.value = "";
+        connection.start = connection.end = 0;
+    }
+
     private JSONObject type() {
         return rpc.dispatch("type", request, SystemClock.uptimeMillis() + 5000, "test", 0);
     }
@@ -134,7 +143,8 @@ public class DirectInputTest {
         assertEquals(0, connection.writes + connection.submits);
     }
 
-    @Test @Config(sdk = {33, 35}) public void replaceAndAppend() throws Exception {
+    @Test @Config(sdk = {33, 35}) public void typesIntoAnEmptyEditorAndAppends() throws Exception {
+        empty();
         JSONObject edit = type();
         assertEquals(edit.toString(), "ime_direct", edit.optString("method"));
         assertTrue(edit.getBoolean("value_matches"));
@@ -147,11 +157,72 @@ public class DirectInputTest {
         assertEquals(1, connection.submits);
     }
 
+    /** Nobody has seen that text: page 2 of a note has no field in the tree, and all of the note would be gone. */
+    @Test @Config(sdk = {33, 35}) public void neverReplacesTextTheTreeDoesNotShow() throws Exception {
+        for (String held : new String[] {"original", "\ufffc"}) {
+            for (int offset : new int[] {0, -1}) {
+                connection.value = held;
+                connection.start = connection.end = 1;
+                connection.offset = offset;
+                for (String text : new String[] {TEXT, ""}) {
+                    request.put("text", text);
+                    refused("replace_unsupported");
+                    assertTrue(type().getString("hint").contains("append:true"));
+                    assertEquals(held, connection.value);
+                    assertEquals("nothing is selected either", 1, connection.start);
+                    assertEquals(1, connection.end);
+                }
+            }
+        }
+        // Blank lines are no text: the new one goes where the cursor is, and nothing is selected for it.
+        connection.value = "\n\n";
+        connection.start = connection.end = 1;
+        connection.ignoreSelection = true;
+        request.put("text", "new");
+        JSONObject r = type();
+        assertTrue(r.toString(), r.optBoolean("value_matches"));
+        assertEquals("\nnew\n", connection.value);
+    }
+
+    /** An editor of its own kind never says what it holds, but does select it. */
+    @Test @Config(sdk = {33, 35}) public void anEditorThatOnlySeemsEmptyIsNotSelected() throws Exception {
+        empty();
+        connection.offset = -1;
+        boolean[] selected = {false};
+        connection.onSelectAll = () -> selected[0] |= connection.writes == 0;
+        type();
+        assertFalse("its text would have been replaced", selected[0]);
+        assertEquals(1, connection.writes);
+    }
+
+    @Test public void leavesTheEditorAsItWasWhenTheTextIsNotAllOfIt() throws Exception {
+        request.put("append", true);
+        connection.onSelectAll = () -> connection.value = "original and more";
+        JSONObject r = type();
+        assertEquals(r.toString(), "ime_unverified", r.optString("error_code"));
+        assertEquals(0, connection.writes);
+        assertEquals("what stays selected is lost with the next key", connection.start, connection.end);
+    }
+
+    /** The other client took the keyboard after the text went in, and Android has not said so yet. */
+    @Test public void noSubmitThroughAClosedConnection() throws Exception {
+        empty();
+        connection.onCommit = () -> connection.nullAt = connection.reads + 2;
+        JSONObject r = type();
+        assertEquals(r.toString(), "sent", r.optString("outcome"));
+        assertFalse(r.getBoolean("submit_sent"));
+        assertEquals("ime_changed", r.getString("submit_reason"));
+        assertTrue(r.getString("hint").contains("Do not send the text again") && r.getString("hint").contains("button"));
+        assertFalse("direct input cannot submit alone", r.getString("hint").contains("submit:true"));
+        assertEquals(0, connection.submits);
+        assertEquals(TEXT, connection.value);
+    }
+
     @Test public void defaultExplicitAndCandidateRequestsNeverFallThrough() throws Exception {
         request.remove("ime_fallback");
         refused("no_focused_field");
         request.put("ime_fallback", "true");
-        refused("no_focused_field");
+        refused("invalid_args");
         request.put("ime_fallback", true).put("node_id", 1234);
         refused("stale_node");
         request.remove("node_id");
@@ -167,6 +238,53 @@ public class DirectInputTest {
         assertEquals(1, result.getJSONArray("candidates").length());
         assertTrue(result.has("screen"));
         assertEquals(0, connection.reads);
+    }
+
+    /** A page's editor for code is not in the tree, and the browser's address bar always is. */
+    @Test @Config(sdk = {33, 35}) public void theEditorOfAPageIsNotTheAddressBar() throws Exception {
+        int web = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+        windows(true, true);
+        bind(APP, web, 0);
+        connection.value = "say();";
+        connection.start = connection.end = 4;
+        request.put("text", "'hi'").remove("ime_fallback");
+        request.put("submit", false);
+        refused("no_focused_field");
+        assertTrue(type().getString("hint").contains("at_cursor:true"));
+        request.put("at_cursor", true);
+        JSONObject r = type();
+        assertEquals(r.toString(), "ime_direct", r.optString("method"));
+        assertTrue(r.toString(), r.getBoolean("value_matches"));
+        assertTrue(r.toString(), r.getString("hint").contains("phone_screenshot"));
+        assertEquals("say('hi');", connection.value);
+        // It puts in something of its own: the text is in, and a second time would be wrong.
+        connection.writes = 0;
+        connection.accepted = "say('hi'['']);";
+        request.put("text", "['x']");
+        r = type();
+        assertEquals(r.toString(), "sent", r.getString("outcome"));
+        assertFalse(r.toString(), r.getBoolean("value_matches"));
+        assertTrue(r.toString(), r.getString("hint").contains("Do not type it again"));
+        connection.writes = 0;
+        // Nobody has seen the rest of it.
+        request.put("text", "x").put("ime_fallback", true).remove("at_cursor");
+        refused("replace_unsupported");
+        // An app's own editor could be the field that is there.
+        request.put("at_cursor", true).remove("ime_fallback");
+        bind(APP, InputType.TYPE_CLASS_TEXT, 0);
+        refused("no_focused_field");
+        bind(APP, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD, 0);
+        refused("no_focused_field");
+    }
+
+    @Test @Config(sdk = {33, 35}) public void typesAtTheCursorOfAnEditorWithoutANode() throws Exception {
+        request.put("text", "12").put("at_cursor", true).put("submit", false).remove("ime_fallback");
+        JSONObject r = type();
+        assertTrue(r.toString(), r.optBoolean("value_matches"));
+        assertEquals("or12iginal", connection.value);
+        connection.end = 0;
+        connection.writes = 0;
+        refused("unknown_selection");
     }
 
     @Test public void focusHintsDistinguishCandidatesAndSubmitOnlyWithoutReadingText() throws Exception {
@@ -214,6 +332,7 @@ public class DirectInputTest {
                 assertEquals(result.toString(), "no_focused_field", result.optString("error_code"));
                 assertEquals(writes, connection.writes + connection.submits);
             } else {
+                empty();
                 assertEquals("ime_direct", type().optString("method"));
             }
         }
@@ -305,6 +424,7 @@ public class DirectInputTest {
 
     @Test public void oldPasswordSessionDoesNotFollowFocusIntoUsername() throws Exception {
         Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().text("user");
+        field.info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
         a.clear().app("Login", field);
         a.service.captureScreen(new JSONObject());
         bind(APP, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, SEARCH);
@@ -367,6 +487,7 @@ public class DirectInputTest {
 
     @Test @Config(sdk = {33, 35}) public void splitScreenWithAnotherApp() throws Exception {
         request.put("submit", false);
+        empty();
         windows(true, false);
         AccessibilityWindowInfo other = a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "Other",
                 new Rect(0, 0, 320, 150), Node.of("com.example.other", "Canvas", 0, 0, 320, 150));
@@ -455,6 +576,7 @@ public class DirectInputTest {
         refused("ime_text_incomplete");
         connection.offset = 0;
         connection.ignoreSelection = true;
+        request.put("append", true);
         assertEquals("unknown", type().getString("outcome"));
         assertEquals(0, connection.writes + connection.submits);
     }
@@ -462,23 +584,22 @@ public class DirectInputTest {
     /** What Android answers for an editor without getSurroundingText, such as a Compose field. */
     @Test @Config(sdk = {33, 35}) public void unknownStartIsSettledBySelectingAll() throws Exception {
         connection.offset = -1;
-        JSONObject replaced = type();
-        assertEquals(replaced.toString(), "sent", replaced.optString("outcome"));
-        assertTrue(replaced.getBoolean("value_matches"));
-        assertTrue(replaced.getBoolean("submit_sent"));
-        assertEquals(TEXT, connection.value);
+        request.put("append", true);
+        JSONObject added = type();
+        assertEquals(added.toString(), "sent", added.optString("outcome"));
+        assertTrue(added.getBoolean("value_matches"));
+        assertTrue(added.getBoolean("submit_sent"));
+        assertEquals("original" + TEXT, connection.value);
         connection.select(1, 1);
-        request.put("append", true).put("submit", false).put("text", "!");
+        request.put("submit", false).put("text", "!");
         assertEquals("sent", type().getString("outcome"));
-        assertEquals(TEXT + "!", connection.value);
-        request.put("append", false).put("text", "");
-        assertEquals("sent", type().getString("outcome"));
-        assertEquals("", connection.value);
+        assertEquals("original" + TEXT + "!", connection.value);
     }
 
     @Test public void unknownStartWithoutSelectAllWritesNothing() throws Exception {
         connection.offset = -1;
         connection.ignoreSelection = true;
+        request.put("append", true);
         JSONObject result = type();
         assertEquals("ime_unverified", result.getString("error_code"));
         assertEquals("unknown", result.getString("outcome"));
@@ -512,6 +633,7 @@ public class DirectInputTest {
             connection.start = connection.end = existing.length();
             connection.offset = -1;
             connection.accepted = TEXT.substring(0, 1);
+            request.put("append", !existing.isEmpty());
             bind(APP, InputType.TYPE_CLASS_TEXT, SEARCH);
             JSONObject result = type();
             assertEquals(result.toString(), "ime_unverified", result.optString("error_code"));
@@ -533,6 +655,7 @@ public class DirectInputTest {
         Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text(connection.value);
         a.clear().app("Editor", field);
         a.service.captureScreen(new JSONObject());
+        field.info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
         shadowOf(field.info).setOnPerformActionListener((action, args) -> false);
         connection.onCommit = () -> field.text(connection.value);
         request.remove("ime_fallback");
@@ -561,6 +684,7 @@ public class DirectInputTest {
         a.service.captureScreen(new JSONObject());
         request.remove("ime_fallback");
         request.put("node_id", 1001).put("submit", false);
+        field.info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
         shadowOf(field.info).setOnPerformActionListener((action, args) -> false);
         connection.offset = -1;
         connection.onCommit = () -> field.text(connection.value);
@@ -621,12 +745,13 @@ public class DirectInputTest {
     }
 
     @Test public void noSubmitAfterMismatchOrLossOfConnection() throws Exception {
+        empty();
         connection.ignoreCommit = true;
         JSONObject mismatch = type();
         assertEquals("unknown", mismatch.getString("outcome"));
         assertFalse(mismatch.getBoolean("value_matches"));
         connection.ignoreCommit = false;
-        connection.nullAt = connection.reads + 3;
+        connection.nullAt = connection.reads + 2;
         JSONObject lost = type();
         assertTrue(lost.isNull("value_matches"));
         assertEquals("unknown", lost.getString("outcome"));
@@ -638,14 +763,17 @@ public class DirectInputTest {
         for (int options : new int[] {SEARCH | EditorInfo.IME_FLAG_NO_ENTER_ACTION,
                 EditorInfo.IME_ACTION_NONE, EditorInfo.IME_ACTION_NEXT, EditorInfo.IME_ACTION_UNSPECIFIED}) {
             bind(APP, 1, options);
+            empty();
             assertEquals("no_ime_action", type().getString("submit_reason"));
         }
         bind(APP, 1 | InputType.TYPE_TEXT_FLAG_MULTI_LINE, SEARCH);
+        empty();
         assertFalse(type().getBoolean("submit_sent"));
         assertEquals(0, connection.submits);
     }
 
     @Test public void pauseAfterCommitStopsSubmitAndReportsUncertainty() throws Exception {
+        empty();
         connection.onRead = () -> {
             if (connection.writes > 0) TestApp.prefs().edit().putBoolean(Prefs.KEY_PAUSED, true).commit();
         };

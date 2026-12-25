@@ -9,12 +9,17 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.graphics.Rect;
 import android.os.SystemClock;
+import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -205,6 +210,276 @@ public class VisibilityTest {
         }
     }
 
+    /** Chrome calls a row that a list of the page hides visible, with bounds where other things are. */
+    @Test
+    public void whatAWebPageHidesHasNoPlaceOnTheScreen() throws Exception {
+        A11y a = new A11y();
+        Node[] rows = {item(60, "Above"), item(180, "Middle"), item(270, "Half"), item(330, "Out")};
+        Node menu = view("Button", 200, 350, 300, 390).click().text("Fixed");
+        Node list = view("ListView", 0, 100, 320, 300).scroll().id("list").add(rows).add(menu);
+        Node page = view(WEB_VIEW, 0, 40, 320, 430).add(view("TextView", 0, 300, 320, 430).text("Footer"), list);
+        for (Node n : new Node[] {page, list, menu, rows[0], rows[1], rows[2], rows[3]}) {
+            n.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "x");
+        }
+        for (int i : new int[] {0, 3}) rows[i].info.getExtras().putBoolean("AccessibilityNodeInfo.offscreen", true);
+        a.app("Market", view("FrameLayout", 0, 0, 320, 470).add(page));
+
+        String[] places = {"offscreen", "[0,180,320,240]", "[0,270,320,300]", "offscreen", "[200,350,300,390]"};
+        String[] names = {"Above", "Middle", "Half", "Out", "Fixed"};
+        String tree = read(a, "{}").getString("tree");
+        JSONArray nodes = read(a, "{\"format\":\"json\"}").getJSONArray("nodes");
+        JSONArray items = items(a, "{\"within\":\"#list\",\"max_scrolls\":0}");
+        for (int i = 0; i < names.length; i++) {
+            assertTrue(tree, tree.contains("Button \"" + names[i] + "\" click " + places[i]));
+            JSONObject found = a.service.find(new JSONObject().put("text", names[i])).getJSONArray("matches").getJSONObject(0);
+            JSONObject read = null, item = null;
+            for (int j = 0; j < nodes.length(); j++) if (names[i].equals(nodes.getJSONObject(j).optString("text"))) read = nodes.getJSONObject(j);
+            for (int j = 0; j < items.length(); j++) if (names[i].equals(items.getJSONObject(j).getString("text"))) item = items.getJSONObject(j);
+            for (JSONObject o : new JSONObject[] {found, read, item}) {
+                boolean out = places[i].equals("offscreen");
+                assertEquals(o.toString(), out, o.optBoolean("offscreen"));
+                assertEquals(o.toString(), out ? "[]" : places[i], o.getJSONArray("bounds").toString());
+            }
+        }
+    }
+
+    /** Whether the line of each scrolling area says that it goes on below, and the same in JSON. */
+    private static String goesOn(A11y a) throws Exception {
+        StringBuilder text = new StringBuilder(), json = new StringBuilder();
+        for (String l : read(a, "{}").getString("tree").split("\n")) {
+            if (l.contains(" scroll")) text.append(l.replaceAll(".*#(\\w+).*", "$1")).append(l.contains(" scroll (more below) [") ? " more, " : " -, ");
+        }
+        JSONArray nodes = read(a, "{\"format\":\"json\"}").getJSONArray("nodes");
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.getJSONObject(i);
+            if (n.has("scrollable")) json.append(n.getString("res_id")).append(n.optBoolean("more_below") ? " more, " : " -, ");
+        }
+        assertEquals(text.toString(), json.toString());
+        return text.toString();
+    }
+
+    /** A web page of 100 to 400 with these things below its edge, where Chrome gives them no height. */
+    private static Node[] below(int... tops) {
+        Node[] out = new Node[tops.length];
+        for (int i = 0; i < tops.length; i++) {
+            out[i] = view("Button", 0, 400, 320, 400).text("Below " + i).invisible();
+            out[i].info.getExtras().putInt("AccessibilityNodeInfo.unclippedTop", tops[i]);
+            out[i].info.getExtras().putInt("AccessibilityNodeInfo.unclippedBottom", tops[i] + 50);
+        }
+        return out;
+    }
+
+    private static Node chrome(Node n) {
+        n.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", n.info.getClassName().equals(WEB_VIEW) ? "rootWebArea" : "x");
+        for (Node k : n.kids()) chrome(k);
+        return n;
+    }
+
+    /** The message box of a page lay below the edge, and a client that did not know typed into the chat. */
+    @Test
+    public void aWebPageSaysThatItGoesOnBelow() throws Exception {
+        Node sheet = below(400)[0].add(below(420, 440, 460, 480));
+        Node chips = view("ListView", 0, 350, 320, 400).scroll().id("chips").add(below(410, 410, 410, 410));
+        chips.info.addAction(AccessibilityAction.ACTION_SCROLL_RIGHT);
+        Node rows = view("ListView", 0, 150, 320, 250).scroll().id("rows").add(item(150, "In"), item(260, "Out 1"), item(320, "Out 2"), item(380, "Out 3"));
+        for (int i = 1; i < 4; i++) rows.kids().get(i).info.getExtras().putBoolean("AccessibilityNodeInfo.offscreen", true);
+        Node far = view("ListView", 0, 150, 320, 250).scroll().id("rows").add(item(150, "In"));
+        for (int i = 0; i < 3; i++) far.add(view("Button", 0, 250, 320, 250).text("Far " + i).invisible());
+        Node[] above = {item(100, "Top").invisible(), item(100, "Top 2").invisible(), item(100, "Top 3").invisible()};
+        Object[][] pages = {
+            {"page more, ", below(410, 470, 530)},
+            // Deeper in the page, as a section that the edge cuts.
+            {"page more, ", new Node[] {view("View", 0, 300, 320, 400).add(below(410, 470)), below(700)[0]}},
+            {"page -, ", new Node[] {item(340, "Last")}},
+            {"page -, ", above},
+            // Closed bars, and a closed sheet right below the edge.
+            {"page -, ", below(410, 600)},
+            {"page -, ", new Node[] {sheet, below(400)[0], below(430)[0], below(400)[0]}},
+            // A row that goes on to the side is no area of its own: what is below it is below the page.
+            {"page more, chips -, ", new Node[] {chips}},
+            // A list in the page: what it hides near its edge is in the tree as a line, what is farther away is not.
+            {"page -, rows -, ", new Node[] {rows}},
+            {"page -, rows more, ", new Node[] {far}},
+        };
+        for (Object[] p : pages) {
+            A11y a = new A11y();
+            Node page = view(WEB_VIEW, 0, 100, 320, 400).scroll().id("page").add(item(100, "First")).add((Node[]) p[1]);
+            // Chrome offers this at the end of a page as well.
+            page.info.addAction(AccessibilityAction.ACTION_SCROLL_DOWN);
+            Node view = view(WEB_VIEW, 0, 100, 320, 400).add(chrome(page));
+            a.app("Market", view("FrameLayout", 0, 0, 320, 470).add(view));
+            assertEquals(p[0], goesOn(a));
+        }
+
+        // Firefox marks nothing and does not tell its end.
+        A11y a = new A11y();
+        Node page = view(WEB_VIEW, 0, 100, 320, 400).scroll().id("page").add(below(410, 470, 530));
+        page.info.addAction(AccessibilityAction.ACTION_SCROLL_DOWN);
+        a.app("Market", view("FrameLayout", 0, 0, 320, 470).add(page));
+        assertEquals("page -, ", goesOn(a));
+    }
+
+    /** At its end a page can keep a closed sheet below the edge, with all that is in it. The browser says where it stands. */
+    @Test
+    public void aWebPageAtItsEndDoesNotGoOnForAClosedSheet() throws Exception {
+        int[] sheet = {410, 470, 530, 590};
+        Object[][] steps = {
+            // Where the page stands, or -1 when nothing was said; whether something is above; what is below; the line.
+            {-1, true, sheet, "page more, "},
+            {500, true, sheet, "page more, "},
+            {1000, true, sheet, "page -, "},
+            // The next page in the window: it is at its top, and nothing was said of it.
+            {-1, false, sheet, "page more, "},
+            {1000, true, sheet, "page -, "},
+            // The next rows came since.
+            {-1, true, new int[] {410, 470, 760, 820, 880}, "page more, "},
+            {500, true, sheet, "page more, "},
+        };
+        A11y a = new A11y();
+        for (Object[] s : steps) {
+            Node page = view(WEB_VIEW, 0, 100, 320, 400).scroll().id("page").add(item(100, "First")).add(below((int[]) s[2]));
+            if ((boolean) s[1]) page.add(view("Button", 0, 100, 320, 100).text("Above").invisible());
+            ReflectionHelpers.setField(a, "nextWindowId", 5);
+            a.clear().app("Market", view("FrameLayout", 0, 0, 320, 470).add(view(WEB_VIEW, 0, 100, 320, 400).add(chrome(page))));
+            for (String of : new String[] {WEB_VIEW, "android.view.View"}) {
+                if ((int) s[0] < 0) break;
+                AccessibilityEvent e = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_SCROLLED);
+                e.setClassName(of);
+                // A list in the page says the same of itself, and that is not the page.
+                e.setScrollY(of.equals(WEB_VIEW) ? (int) s[0] : 1000 - (int) s[0]);
+                e.setMaxScrollY(1000);
+                ReflectionHelpers.setField(android.view.accessibility.AccessibilityRecord.class, e, "mSourceWindowId", 5);
+                a.service.onAccessibilityEvent(e);
+            }
+            assertEquals(Arrays.asList(s[0], s[1]).toString(), s[3], goesOn(a));
+        }
+    }
+
+    /** The area of a page that scrolls in place of the page can hold the closed sheet as well, and no event says where it stands. */
+    @Test
+    public void aListInAWebPageAtItsEndDoesNotGoOnForAClosedSheet() throws Exception {
+        Object[][] steps = {
+            // Whether something is above; where the things below its edge at 400 begin; the line.
+            {false, new int[] {410, 470, 530, 590}, "main more, "},
+            {true, new int[] {410, 470, 530, 590}, "main -, "},
+            {true, new int[] {410, 470, 760, 820, 880}, "main more, "},
+        };
+        for (Object[] s : steps) {
+            A11y a = new A11y();
+            Node main = view("android.view.View", 0, 100, 320, 400).scroll().id("main").add(item(100, "First")).add(below((int[]) s[1]));
+            if ((boolean) s[0]) main.add(view("Button", 0, 100, 320, 100).text("Above").invisible());
+            a.app("Market", view("FrameLayout", 0, 0, 320, 470).add(view(WEB_VIEW, 0, 100, 320, 400).add(chrome(view(WEB_VIEW, 0, 100, 320, 400).add(main)))));
+            assertEquals(s[0].toString(), s[2], goesOn(a));
+        }
+    }
+
+    @Test
+    public void aListOfAnAppSaysThatItGoesOnBelow() throws Exception {
+        A11y a = new A11y();
+        Node down = view("ScrollView", 0, 0, 320, 100).scroll().id("down"), list = view("RecyclerView", 0, 100, 320, 190).scroll().id("list"),
+            ended = view("RecyclerView", 0, 190, 320, 270).scroll().id("ended"), across = view("RecyclerView", 0, 270, 320, 340).scroll().id("across"),
+            home = view("ScrollView", 0, 340, 320, 400).scroll().id("home"), third = view("ScrollView", 0, 400, 320, 440).scroll().id("third"),
+            fourth = view("ScrollView", 0, 440, 320, 470).scroll().id("fourth");
+        for (Node n : new Node[] {down, third, fourth}) n.info.addAction(AccessibilityAction.ACTION_SCROLL_DOWN);
+        for (Node n : new Node[] {list, across, home}) n.info.addAction(AccessibilityAction.ACTION_SCROLL_FORWARD);
+        ended.info.addAction(AccessibilityAction.ACTION_SCROLL_BACKWARD);
+        for (Node n : new Node[] {list, ended}) n.info.setCollectionInfo(AccessibilityNodeInfo.CollectionInfo.obtain(40, 1, false));
+        across.info.setCollectionInfo(AccessibilityNodeInfo.CollectionInfo.obtain(1, 40, false));
+        a.app("Settings", view("FrameLayout", 0, 0, 320, 470).add(down, list, ended, across, home, third, fourth));
+        // Only the three largest say so, and a pager that calls itself a ScrollView does not.
+        assertEquals("down more, list more, ended -, across -, home -, third more, fourth -, ", goesOn(a));
+    }
+
+    /** The row at the edge of a wheel shows a few pixels: Chrome does not call it hidden, and no touch hits it. */
+    @Test
+    public void theRowAtTheEdgeOfAWebListIsNotMissing() throws Exception {
+        A11y a = new A11y();
+        Node[] rows = {item(44, "20"), item(180, "25"), item(240, "30"), item(296, "35"), item(330, "40"),
+            // Pages keep words for screen readers in a pixel, and some draw a row twice.
+            view("TextView", 0, 200, 1, 201).text("Pixel"), item(297, "25"), view("View", 0, 297, 320, 340)};
+        Node wheel = view("ListView", 0, 100, 320, 300).scroll().id("minute").add(rows);
+        Node other = view("ListView", 0, 340, 320, 430).scroll().id("hour").add(item(426, "25"));
+        Node page = view(WEB_VIEW, 0, 40, 320, 430).add(wheel, other);
+        List<Node> web = new ArrayList<>(Arrays.asList(rows));
+        web.addAll(Arrays.asList(page, wheel, other, other.kids().get(0)));
+        for (Node n : web) n.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "x");
+        rows[4].info.getExtras().putBoolean("AccessibilityNodeInfo.offscreen", true);
+        a.app("Market", view("FrameLayout", 0, 0, 320, 470).add(page));
+
+        for (String p : new String[] {"{}", "{\"only_interactive\":false}"}) {
+            StringBuilder lines = new StringBuilder();
+            String tree = read(a, p).getString("tree");
+            for (String l : tree.split("\n")) if (l.contains("\"")) lines.append(l.replaceAll("^\\[\\d+\\] | click", "")).append('\n');
+            assertEquals("Button \"20\" offscreen\nButton \"25\" [0,180,320,240]\nButton \"30\" [0,240,320,300]\n"
+                    + "Button \"35\" offscreen\nButton \"40\" offscreen\nButton \"25\" offscreen\n", lines.toString());
+        }
+        // A search goes by what is there, as before.
+        JSONObject found = a.service.find(new JSONObject().put("text", "35")).getJSONArray("matches").getJSONObject(0);
+        assertEquals(found.toString(), "[0,296,320,300]", found.getJSONArray("bounds").toString());
+    }
+
+    /** The text a search of the screen did not find, and which way its answer sends the client. */
+    private static String further(A11y a, String text) throws Exception {
+        JSONObject found = a.service.find(new JSONObject().put("text", text));
+        assertEquals(found.toString(), 0, found.getInt("count"));
+        JSONObject waited = a.service.waitFor(new JSONObject().put("text", text).put("timeout_ms", 0).put("return_tree", false),
+                SystemClock.uptimeMillis() + 20_000);
+        assertFalse(waited.toString(), waited.getBoolean("matched"));
+        assertEquals(found.optString("hint"), waited.optString("hint"));
+        String hint = found.optString("hint");
+        return hint.contains("scroll down") ? "down" : hint.contains("scroll up") ? "up" : hint;
+    }
+
+    /** A browser lists all of a long page and cuts the bounds of what is not on the screen off at its edge. */
+    @Test
+    public void aTextFurtherDownThePageIsNotCalledMissing() throws Exception {
+        TestApp.prefs().edit().putString(Prefs.KEY_GUARD_APPS, "com.x8bit.bitwarden").commit();
+        A11y a = new A11y();
+        Node secret = Node.of("com.x8bit.bitwarden", "android.widget.TextView", 0, 430, 320, 430).text("Vault entry").invisible();
+        Node page = webPage(view("TextView", 0, 40, 320, 40).text("Row 1").invisible(), item(100, "Row 2"),
+                view("TextView", 0, 430, 320, 430).text("Row 3 · Submitted").invisible(),
+                view("EditText", 0, 430, 320, 430).edit().text("A draft").invisible(),
+                view("TextView", 0, 200, 320, 200).text("In a closed section").invisible(),
+                view("TextView", 0, 100, 0, 160).text("In a closed menu").invisible(),
+                view("TextView", 0, 0, 0, 0).text("Nowhere").invisible(), secret);
+        a.app("Market", view("FrameLayout", 0, 0, 320, 470).add(page));
+        assertEquals("down", further(a, "Row 3"));
+        assertEquals("up", further(a, "Row 1"));
+        for (String no : new String[] {"Row 4", "In a closed", "Nowhere", "Vault entry"}) assertEquals(no, "", further(a, no));
+        assertEquals("a wait for a text leaves out fields", "", a.service.waitFor(new JSONObject("{\"text\":\"A draft\","
+                + "\"timeout_ms\":0,\"return_tree\":false}"), SystemClock.uptimeMillis() + 20_000).optString("hint"));
+        assertEquals("", a.service.waitFor(new JSONObject("{\"text\":\"Row 3\",\"exact\":true,"
+                + "\"timeout_ms\":0,\"return_tree\":false}"), SystemClock.uptimeMillis() + 20_000).optString("hint"));
+
+        PhoneAccessibilityService.instance = a.service;
+        JSONObject click = new RpcDispatcher(a.service).dispatch("click", new JSONObject("{\"text\":\"Row 3\",\"return_tree\":false}"),
+                SystemClock.uptimeMillis() + 20_000, "test", 0);
+        assertEquals(click.toString(), "no_match", click.getString("error_code"));
+        assertTrue(click.toString(), click.optString("hint").contains("scroll down"));
+
+        // A page that has come to its end one way keeps nothing there but a closed sheet or banner.
+        AccessibilityNodeInfo scroller = page.kids().get(0).info;
+        scroller.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+        assertEquals("down", further(a, "Row 3"));
+        assertEquals("at its top", "", further(a, "Row 1"));
+        // The same within the list that scrolls; what is said of another place would be a guess.
+        page.kids().get(0).id("list").kids().get(0).kids().get(1).id("row");
+        click = new RpcDispatcher(a.service).dispatch("click", new JSONObject("{\"text\":\"Row 3\",\"within\":\"#list\",\"return_tree\":false}"),
+                SystemClock.uptimeMillis() + 20_000, "test", 0);
+        assertTrue(click.toString(), click.getString("error_code").equals("no_match") && click.optString("hint").contains("scroll down"));
+        for (String[] in : new String[][] {{"#list", "down"}, {"#row", ""}, {"#nowhere", ""}, {"Row", ""}}) {
+            String hint = a.service.find(new JSONObject().put("text_regex", "^Row 3").put("within", in[0])).optString("hint");
+            assertEquals(in[0] + hint, in[1].equals("down"), hint.contains("scroll down"));
+        }
+        scroller.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+        scroller.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP);
+        assertEquals("at its end", "", further(a, "Row 3"));
+        assertEquals("up", further(a, "Row 1"));
+        // So does a page that does not scroll.
+        scroller.setScrollable(false);
+        assertEquals("", further(a, "Row 3"));
+    }
+
     // ---- Limits
 
     /** A node that is not visible, with a child that is not either. */
@@ -330,6 +605,12 @@ public class VisibilityTest {
 
     // ---- Waiting for the screen to settle
 
+    private static String layoutSignature(A11y a) {
+        return ReflectionHelpers.callInstanceMethod(a.service, "layoutSignature",
+                ReflectionHelpers.ClassParameter.from(PhoneAccessibilityService.Watch.class, null),
+                ReflectionHelpers.ClassParameter.from(java.util.Map.class, null));
+    }
+
     @Test
     public void movementInsideAHolderIsNoticed() throws Exception {
         Node sheet = item(300, "Pay");
@@ -339,10 +620,10 @@ public class VisibilityTest {
             A11y a = new A11y();
             a.app("Market", screens[i]);
             sheet.info.setBoundsInScreen(new Rect(0, 300, 320, 360));
-            String before = ReflectionHelpers.callInstanceMethod(a.service, "layoutSignature");
-            assertEquals(before, ReflectionHelpers.callInstanceMethod(a.service, "layoutSignature"));
+            String before = layoutSignature(a);
+            assertEquals(before, layoutSignature(a));
             sheet.info.setBoundsInScreen(new Rect(0, 200, 320, 260));
-            String after = ReflectionHelpers.callInstanceMethod(a.service, "layoutSignature");
+            String after = layoutSignature(a);
             if (i == 0) {
                 assertNotEquals("a sheet slides up inside the holder", before, after);
             } else {
@@ -363,13 +644,13 @@ public class VisibilityTest {
             A11y a = new A11y();
             a.app("Market", view("FrameLayout", 0, 0, 320, 470).add(order));
             sheet.info.setBoundsInScreen(new Rect(0, 300, 320, 360));
-            String before = ReflectionHelpers.callInstanceMethod(a.service, "layoutSignature");
+            String before = layoutSignature(a);
             sheet.info.setBoundsInScreen(new Rect(0, 200, 320, 260));
-            String after = ReflectionHelpers.callInstanceMethod(a.service, "layoutSignature");
+            String after = layoutSignature(a);
             assertNotEquals(before, after);
             layer.info.setBoundsInScreen(new Rect(0, 100, 320, 470));
             assertEquals("the layer itself moving changes nothing on screen",
-                    after, ReflectionHelpers.callInstanceMethod(a.service, "layoutSignature"));
+                    after, layoutSignature(a));
             layer.info.setBoundsInScreen(new Rect(0, 0, 320, 470));
         }
     }

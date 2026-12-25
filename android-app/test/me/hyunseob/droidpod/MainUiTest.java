@@ -97,12 +97,13 @@ final class MainUiTest {
         Check.eq("2 clients · TLS active", ui.statusDetail, "with the clients counted");
         Check.eq(MainUi.Tone.GREEN, ui.bannerTone, "in green");
         Check.eq("Pause", ui.statusAction, "and offers to pause");
-        Check.that(!ui.statusPrimary && ui.statusRun.act == MainUi.Act.TOGGLE_PAUSE, "as a quiet button");
+        Check.that(!ui.statusPrimary && ui.statusRun.act == MainUi.Act.PAUSE, "as a quiet button");
 
         in.paused = true;
         ui = MainUi.of(in);
         Check.eq("Paused", ui.statusTitle, "a paused server says so even while live");
         Check.that(ui.statusPrimary && "Resume".equals(ui.statusAction), "and puts Resume forward");
+        Check.eq(MainUi.Act.RESUME, ui.statusRun.act, "only the Resume button resumes");
 
         in = inputs(bs -> {
             bs.funnelReady = true;
@@ -224,6 +225,14 @@ final class MainUiTest {
         Check.eq(1, MainUi.of(in).activeSetupIdx, "but not once it is done");
         in.sdk = 32;
         Check.that(!MainUi.of(in).needRestricted, "before Android 13 there is no restricted-settings help");
+
+        in = inputs(bs -> bs.funnelReady = true);
+        in.accessOk = false;
+        in.accessUnbound = true;
+        ui = MainUi.of(in);
+        Check.eq("Accessibility disconnected", ui.missingChecks.get(0).label, "distinguish a lost connection");
+        Check.eq(MainUi.Act.OPEN_ACCESSIBILITY, ui.missingChecks.get(0).run.act, "owner can check the switch");
+        Check.that(!ui.needRestricted, "no restricted-settings hint for an enabled service");
 
         in = inputs(bs -> bs.funnelReady = true);
         in.listenerOk = false;
@@ -384,14 +393,14 @@ final class MainUiTest {
         Check.eq("메모리 부족으로 Android가 DroidPod를 중지했습니다. 배터리 사용을 제한 없음으로 유지하세요.",
                 MainUi.of(bgIn).warningText, "Korean UI localizes standard background-kill notice");
         Check.eq(BridgeState.BG_KILL_LOW_MEMORY,
-                StatusIssues.collect(bgIn.st, true, true, true, true, true, NOW).get(0).userAction,
+                StatusIssues.collect(bgIn.st, true, true, true, true, true, true, NOW).get(0).userAction,
                 "phone_status issue keeps English text regardless of UI locale");
 
         Alerts.Alert alert = Alerts.pick(BridgeState.update(bs -> {
             reset(bs);
             bs.tsKeyExpiringSoon = true;
             bs.tsKeyExpiryAt = NOW + 3 * 86400L;
-        }), true, true, NOW, ko);
+        }), true, true, false, NOW, ko);
         Check.eq("Tailscale 키 곧 만료", alert.title, "Korean alert title");
         Check.eq("3일 후 만료됩니다. Tailscale 관리 콘솔에서 키 만료를 해제하세요.", alert.body, "Korean alert plural body");
     }

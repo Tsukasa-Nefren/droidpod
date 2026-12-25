@@ -74,6 +74,26 @@ final class GuardText {
         return false;
     }
 
+    /** A piece this long is no coincidence. */
+    private static final int MIN_PROOF = 16;
+
+    /**
+     * Whether shown is one of texts, or so much of one that it cannot be
+     * another. Stricter than {@link #matches}, which hides on suspicion: this
+     * is for telling whose notification a row shows.
+     */
+    static boolean shows(CharSequence shown, Collection<String> texts) {
+        String s = normalize(shown);
+        if (texts.contains(s)) return true;
+        int len = s.codePointCount(0, s.length());
+        for (String t : texts) {
+            int tl = t.codePointCount(0, t.length());
+            if (tl >= MIN_PART && (tl >= MIN_PROOF || tl * 2 >= len) && s.contains(t)) return true;
+            if (len >= MIN_PROOF && t.contains(s)) return true;
+        }
+        return false;
+    }
+
     /** An unmodifiable copy, or the shared empty set. */
     static Set<String> freeze(Set<String> texts) {
         return texts.isEmpty() ? Collections.<String>emptySet()
@@ -87,6 +107,34 @@ final class GuardText {
      */
     static boolean isPreviewSized(long nodeArea, long screenArea) {
         return screenArea > 0 && nodeArea * 8 >= screenArea;
+    }
+
+    /** Whether a view of the home app is a card on Android's recents screen, or the picture in one, going by its id. */
+    static boolean isRecentsCard(String viewId) {
+        String id = viewId.substring(viewId.indexOf('/') + 1);
+        return id.equals("task") || id.startsWith("task_view") || id.endsWith("snapshot");
+    }
+
+    /**
+     * Whether name stands in shown as words of its own; both normalized. The
+     * recents screen calls a card "App Page title", "Work App" or, for a pair, by both apps.
+     */
+    static boolean holdsName(String shown, String name) {
+        for (int at = shown.indexOf(name); at >= 0; at = shown.indexOf(name, at + 1)) {
+            int end = at + name.length();
+            if ((at == 0 || !Character.isLetterOrDigit(shown.codePointBefore(at)))
+                    && (end == shown.length() || !Character.isLetterOrDigit(shown.codePointAt(end)))) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The same, but not where name stands only as a part of own, this app's name: "DroidPod" is not
+     * what a card called "DroidPod Fold6" is about. A card for both still holds it.
+     */
+    static boolean holdsName(String shown, String name, String own) {
+        boolean part = !own.equals(name) && holdsName(own, name);
+        return holdsName(part ? shown.replace(own, " ") : shown, name);
     }
 
     /** The smallest touch target Android recommends, in dp. Status bar icons stay below it at any font size. */

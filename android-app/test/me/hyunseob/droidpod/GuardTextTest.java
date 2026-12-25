@@ -45,6 +45,28 @@ final class GuardTextTest {
         Check.that(!GuardText.isPreviewSized(220L * 260L, screen), "an icon with its label is not a preview");
         Check.that(!GuardText.isPreviewSized(100, 0), "an unknown screen size matches nothing");
 
+        for (String s : new String[] {"pay", "pay checkout", "work pay", "news, pay", "repay pay"}) {
+            Check.that(GuardText.holdsName(s, "pay"), "names the app: " + s);
+        }
+        for (String s : new String[] {"", "payroll", "repay", "pays pay2", "\uc785pay"}) {
+            Check.that(!GuardText.holdsName(s, "pay"), "is another word: " + s);
+        }
+        // {shown, name, own}: another DroidPod's name may be a part of this one's.
+        Check.that(!GuardText.holdsName("droidpod fold6", "droidpod", "droidpod fold6"), "this app's own card");
+        for (String[] s : new String[][] {
+                {"droidpod fold6 and droidpod", "droidpod", "droidpod fold6"}, {"droidpod", "droidpod", "droidpod fold6"},
+                {"work droidpod fold6", "droidpod fold6", "droidpod"}, {"droidpod", "droidpod", "droidpod"},
+                {"pay checkout", "pay", ""}}) {
+            Check.that(GuardText.holdsName(s[0], s[1], s[2]), "another app's card: " + s[0]);
+        }
+
+        for (String id : new String[] {"task", "task_view_single", "snapshot", "bottomright_snapshot"}) {
+            Check.that(GuardText.isRecentsCard("com.android.launcher3:id/" + id), "is a card: " + id);
+        }
+        for (String id : new String[] {"", "com.android.launcher3:id/taskbar_view", "com.android.launcher3:id/icon"}) {
+            Check.that(!GuardText.isRecentsCard(id), "is no card: " + id);
+        }
+
         Check.that(GuardText.isIconSized(56, 70, 2.75f), "a status bar icon is an icon");
         Check.that(GuardText.isIconSized(132, 132, 2.75f), "up to 48 dp");
         Check.that(!GuardText.isIconSized(133, 60, 2.75f), "too wide for an icon");

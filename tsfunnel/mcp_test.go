@@ -16,12 +16,13 @@ import (
 )
 
 type bridgeRequest struct {
-	Action     string         `json:"action"`
-	Params     map[string]any `json:"params"`
-	DeadlineMs int            `json:"deadline_ms"`
-	CallerName string         `json:"caller_name,omitempty"`
-	CallerID   string         `json:"caller_id,omitempty"`
-	LeaseTTLMs int64          `json:"lease_ttl_ms,omitempty"`
+	ScriptEpoch *int64         `json:"script_epoch,omitempty"`
+	Action      string         `json:"action"`
+	Params      map[string]any `json:"params"`
+	DeadlineMs  int            `json:"deadline_ms"`
+	CallerName  string         `json:"caller_name,omitempty"`
+	CallerID    string         `json:"caller_id,omitempty"`
+	LeaseTTLMs  int64          `json:"lease_ttl_ms,omitempty"`
 }
 
 // linkedBridge serves h as the phone bridge behind the local link, the way
@@ -159,6 +160,22 @@ func TestExactSchemaExposedOnWaitAndScroll(t *testing.T) {
 	}
 }
 
+// The long-press time differs between phones and is a setting of its owner. A default in the
+// schema would be filled in by some clients and act as a swipe on a phone with a longer one.
+func TestDragNamesNoFixedHold(t *testing.T) {
+	for _, tool := range mcpTools {
+		if tool["name"] != "phone_drag" {
+			continue
+		}
+		hold := tool["inputSchema"].(map[string]any)["properties"].(map[string]any)["hold_ms"].(map[string]any)
+		if _, ok := hold["default"]; ok || strings.Contains(tool["description"].(string), "500") {
+			t.Errorf("phone_drag names a fixed hold: %v, %s", hold, tool["description"])
+		}
+		return
+	}
+	t.Fatal("no phone_drag")
+}
+
 func TestStatusIssuesPassThroughCompact(t *testing.T) {
 	app := newBridgeApp(t, func(req bridgeRequest) any {
 		return map[string]any{
@@ -183,6 +200,16 @@ func TestStatusIssuesPassThroughCompact(t *testing.T) {
 	}
 }
 
+// Each source may be the only one the client has cached when the phone goes offline.
+func checkConnectionHelp(t *testing.T, source, text string) {
+	t.Helper()
+	for _, label := range []string{"Settings → Network → Connection diagnostics", "Check Public Funnel", "Copy diagnostics"} {
+		if !strings.Contains(text, label) {
+			t.Errorf("%s is missing the phone-side step %q", source, label)
+		}
+	}
+}
+
 func TestInitializeCarriesInstructions(t *testing.T) {
 	app := newApp(t.TempDir(), "http://127.0.0.1:1/rpc", "secret")
 	resp := app.handleRPC(context.Background(), map[string]any{
@@ -194,13 +221,17 @@ func TestInitializeCarriesInstructions(t *testing.T) {
 	if instructions == "" {
 		t.Fatal("initialize has no instructions")
 	}
+	checkConnectionHelp(t, "initialize", instructions)
 	if n := len(strings.Fields(instructions)); n > 150 {
 		t.Errorf("instructions are %d words, want at most 150", n)
 	}
-	for _, want := range []string{"`sent`", "`not_sent`", "`unknown`", "return_tree", "phone_wait", "stale_node", "phone_reply_notification", "operation_id"} {
+	for _, want := range []string{"`sent`", "`not_sent`", "`unknown`", "return_tree", "phone_wait", "stale_node", "phone_reply_notification", "operation_id", "droidpod://guide", "`window`", "the app's package"} {
 		if !strings.Contains(instructions, want) {
 			t.Errorf("instructions do not mention %s", want)
 		}
+	}
+	if strings.Contains(instructions, "`left`") {
+		t.Error("a slot can hold another client's app later: the guide says to name the package")
 	}
 	if result["protocolVersion"] != "2025-06-18" {
 		t.Errorf("protocolVersion = %v, want the client's", result["protocolVersion"])
@@ -420,7 +451,7 @@ func screenFixture(format string) map[string]any {
 	if format == "json" {
 		sc["nodes"] = []any{map[string]any{"node_id": 7001, "class": "TextView", "text": "Wi-Fi", "bounds": []int{0, 300, 1080, 450}}}
 	} else {
-		sc["tree"] = "[7001] LinearLayout \"Wi-Fi | Home\" click [0,300,1080,450]\n[7002] RecyclerView #list scroll [0,200,1080,2400]"
+		sc["tree"] = "[7001] LinearLayout \"Wi-Fi | Home\" click [0,300,1080,450]\n[7002] RecyclerView #list scroll (more below) [0,200,1080,2400]"
 	}
 	return sc
 }
@@ -439,7 +470,7 @@ func TestCompactScreenIsLinePerNode(t *testing.T) {
 		"screen: package=com.android.settings screen_on=true is_locked=false ime_visible=false truncated=false nodes=2",
 		`windows: app com.android.settings "Settings" [0,0,1080,2400] active | system com.android.systemui [0,0,1080,90]`,
 		`[7001] LinearLayout "Wi-Fi | Home" click [0,300,1080,450]`,
-		"[7002] RecyclerView #list scroll [0,200,1080,2400]",
+		"[7002] RecyclerView #list scroll (more below) [0,200,1080,2400]",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("got %d lines, want %d:\n%s", len(lines), len(want), tree)
@@ -518,6 +549,88 @@ func TestStructuredRejectionIsErrorWithHint(t *testing.T) {
 	}
 }
 
+// A text that went in without its submit must not be typed again: the hint says how to submit alone.
+func TestUnsentSubmitSaysHowToGoOn(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		res  map[string]any
+		want string
+	}{
+		{"no action", map[string]any{"submit_sent": false, "submit_reason": "no_ime_action"}, "Click the app's send"},
+		{"refused action", map[string]any{"submit_sent": false, "submit_reason": "ime_action_failed"}, "Click the app's send"},
+		{"other text", map[string]any{"submit_sent": false, "submit_reason": "value_mismatch", "value": "HELLO"}, "submit:true and no text"},
+		{"unread text", map[string]any{"submit_sent": false, "submit_reason": "value_unverified"}, "submit:true and no text"},
+		{"over several boxes", map[string]any{"submit_sent": false, "submit_reason": "value_in_fields", "value_matches": true}, "Click its button"},
+		// phone_type cannot submit alone where the tree shows no field.
+		{"direct", map[string]any{"submit_sent": false, "submit_reason": "no_ime_action", "method": "ime_direct"}, "Click the app's send"},
+		{"sent", map[string]any{"submit_sent": true, "submit_effect": "none_observed"}, ""},
+		{"no submit", map[string]any{"value_matches": true}, ""},
+		{"field gone", map[string]any{"submit_sent": false, "submit_reason": "value_unverified", "field_gone": true}, ""},
+		{"own hint", map[string]any{"submit_sent": false, "submit_reason": "busy", "error_code": "busy", "hint": "Submit alone."}, "Submit alone."},
+		{"editor went", map[string]any{"submit_sent": false, "submit_reason": "ime_changed", "error_code": "ime_changed", "hint": "Submit alone."}, "Submit alone."},
+	} {
+		c.res["outcome"] = outcomeSent
+		text, _ := renderResultMap(c.res)
+		hint, _ := decode(t, text)["hint"].(string)
+		if (hint == "") != (c.want == "") || !strings.Contains(hint, c.want) {
+			t.Errorf("%s: hint = %q, want %q", c.name, hint, c.want)
+		}
+	}
+	for _, c := range []struct {
+		res  map[string]any
+		want bool
+	}{
+		{map[string]any{"outcome": outcomeSent, "duplicate_operation": true}, true},
+		{map[string]any{"outcome": outcomeSent}, false},
+		// The first call may not have arrived, and that has to be said again.
+		{map[string]any{"outcome": outcomeUnknown, "error_code": "timeout", "duplicate_operation": true}, false},
+	} {
+		if text, _ := renderResultMap(c.res); strings.Contains(text, "Nothing was sent again") != c.want || !c.want && c.res["duplicate_operation"] == true && !strings.Contains(text, "hint") {
+			t.Errorf("a repeated call: %s", text)
+		}
+	}
+	if text, isError := renderResultMap(map[string]any{"outcome": outcomeNotSent, "error_code": "ime_changed"}); !isError || !strings.Contains(text, "Nothing was sent. The keyboard was not in this field") || strings.Contains(text, "submit") {
+		t.Errorf("nothing sent: %s", text)
+	}
+}
+
+// A key that was refused is no reason to submit what is in the field.
+func TestARefusedKeyIsNotToldToSubmit(t *testing.T) {
+	app, _ := newScriptApp(t, func(req bridgeRequest) any {
+		if req.Action == "key" {
+			return map[string]any{"outcome": outcomeNotSent, "error_code": "ime_changed", "error": "The editor is no longer available."}
+		}
+		return nil
+	})
+	text, _ := callTool(t, app, withCaller(context.Background(), fullCaller), "phone_key", map[string]any{"key": "backspace"})
+	alone, _ := decode(t, text)["hint"].(string)
+	inScript, _ := runTestScript(t, app, fullCaller, `type("Meeting at 5 pn"); key("backspace");`, nil)["hint"].(string)
+	if !strings.HasPrefix(alone, "Nothing was sent. ") || !strings.HasPrefix(inScript, "Earlier inputs were sent") {
+		t.Errorf("hints = %q, in a script %q", alone, inScript)
+	}
+	if strings.Contains(alone+inScript, "submit") {
+		t.Errorf("advises to submit: %q, in a script %q", alone, inScript)
+	}
+}
+
+// Nothing to read is final, no focus is not, and a write that may have gone out is neither.
+func TestClipboardHints(t *testing.T) {
+	hint := func(outcome, code string) string {
+		text, _ := renderResultMap(map[string]any{"outcome": outcome, "error_code": code})
+		h, _ := decode(t, text)["hint"].(string)
+		return h
+	}
+	if h := hint(outcomeNotSent, "clipboard_unavailable"); !strings.Contains(h, "Repeat the call") {
+		t.Errorf("without the focus: %q", h)
+	}
+	if h := hint(outcomeNotSent, "clipboard_empty"); h == "" || strings.Contains(h, "epeat") {
+		t.Errorf("empty: %q", h)
+	}
+	if h := hint(outcomeUnknown, "clipboard_unavailable"); h != unknownHint {
+		t.Errorf("a write: %q", h)
+	}
+}
+
 func TestScreenshotKeepsImageAndCompactMeta(t *testing.T) {
 	app := newBridgeApp(t, func(req bridgeRequest) any {
 		return map[string]any{
@@ -540,6 +653,12 @@ func TestScreenshotKeepsImageAndCompactMeta(t *testing.T) {
 }
 
 func TestGuardRefusalsCarryHints(t *testing.T) {
+	// It is no longer the answer to screenshots alone.
+	for _, want := range []string{"no input reaches that notification", "short message", "clears it with the others"} {
+		if !strings.Contains(errorHints["blocked_notification"], want) {
+			t.Errorf("the hint of blocked_notification should mention %q", want)
+		}
+	}
 	for code, want := range map[string]string{
 		"blocked_app":          "Sensitive App Guard",
 		"blocked_notification": "phone_get_tree still reads this screen",
@@ -593,6 +712,139 @@ func TestDeviceLockedHintFollowsTheCredential(t *testing.T) {
 	}
 }
 
+// Nobody can dismiss a status bar or a taskbar, and waiting does not help.
+func TestObscuredHintKnowsBars(t *testing.T) {
+	for _, tc := range []struct {
+		bar  bool
+		want string
+	}{{true, "smaller scale or a center further from the edge"}, {false, "Dismiss it or wait"}} {
+		by := map[string]any{"type": "system", "package": "com.android.systemui"}
+		if tc.bar {
+			by["bar"] = true
+		}
+		app := newBridgeApp(t, func(req bridgeRequest) any {
+			return map[string]any{"outcome": "not_sent", "error_code": "obscured", "covered_by": by}
+		})
+		text, isError := callTool(t, app, context.Background(), "phone_pinch", map[string]any{"scale": 3})
+		if hint, _ := decode(t, text)["hint"].(string); !isError || !strings.Contains(hint, tc.want) {
+			t.Errorf("bar=%v: %s", tc.bar, text)
+		}
+	}
+}
+
+// The hints for a refusal say what helps in that very case, also beside another app or client.
+func TestHintsFitTheCase(t *testing.T) {
+	windows := []any{map[string]any{"type": "app", "id": 53, "slot": "left", "package": "com.a"}}
+	for _, tc := range []struct {
+		name, code string
+		extra      map[string]any
+		want, not  string
+	}{
+		{"keyboard", "obscured", map[string]any{"covered_by": map[string]any{"type": "ime", "bounds": []int{0, 867, 2160, 1730}}}, "Scroll your window until the target is above covered_by.bounds", "Dismiss it"},
+		{"a key of the keyboard", "obscured", map[string]any{"covered_by": map[string]any{"type": "ime", "bounds": []int{0, 867, 2160, 1730}}}, "tap it without window", "Dismiss it"},
+		{"a key, in a script for one window", "obscured", map[string]any{"covered_by": map[string]any{"type": "ime"}}, "a script has to run without window, too", "Dismiss it"},
+		{"an input field out of view, no tree", "no_match", nil, "until_text, which passes over input fields", ""},
+		{"other window", "obscured", map[string]any{"covered_by": map[string]any{"type": "system"}}, "Dismiss it or wait", "keyboard"},
+		{"listed windows", "window_not_found", map[string]any{"windows": windows}, "from windows in this answer", "phone_get_tree"},
+		{"a wait in vain", "window_not_found", map[string]any{"windows": windows, "waited_ms": 1500}, "Call again if it still should", "No window matched"},
+		{"a look without a wait", "window_not_found", map[string]any{"windows": windows, "waited_ms": 12}, "No window matched", "Call again"},
+		{"no list", "window_not_found", nil, "phone_status", "phone_get_tree"},
+		{"a node out of view", "stale_node", map[string]any{"error": "node_id 5 is stale: the node is no longer visible"}, "phone_scroll until_text", "use a node_id from it"},
+		{"a node of another row", "stale_node", map[string]any{"error": "node_id 5 is stale: the view now shows different content"}, "use a node_id from it", "until_text"},
+		{"protected app", "blocked_app", nil, leaveOrWait, ""},
+		{"DroidPod's screen", "protected_ui", nil, leaveOrWait, ""},
+	} {
+		m := map[string]any{"outcome": outcomeNotSent, "error_code": tc.code}
+		for k, v := range tc.extra {
+			m[k] = v
+		}
+		raw, _ := json.Marshal(m)
+		text, _ := renderToolResult(raw)
+		hint, _ := decode(t, text)["hint"].(string)
+		if !strings.Contains(hint, tc.want) || tc.not != "" && strings.Contains(hint, tc.not) {
+			t.Errorf("%s: %q", tc.name, hint)
+		}
+	}
+	if h := hintFor("no_match", map[string]any{"screen": map[string]any{"ime_visible": true}}); !strings.Contains(h, "until_text, which passes over input fields") {
+		t.Errorf("a field that is not on the attached screen: %q", h)
+	}
+	for _, want := range []string{"beside your window", "do neither", "phone_open_app"} {
+		if !strings.Contains(leaveOrWait, want) || !strings.Contains(blockedScreenNote, want) {
+			t.Errorf("the way on from a guarded screen does not say %q", want)
+		}
+	}
+}
+
+// A tree with more lines than its limit says how many are missing and how to get them.
+func TestACutTreeSaysHowToGetTheRest(t *testing.T) {
+	render := func(change map[string]any) string {
+		sc := map[string]any{"format": "compact", "package": "com.shop", "truncated": true, "node_count": 120, "omitted": 47, "tree": "[7001] Button \"Add\""}
+		for k, v := range change {
+			sc[k] = v
+		}
+		raw, _ := json.Marshal(map[string]any{"outcome": outcomeSent, "screen": sc})
+		text, _ := renderToolResult(raw)
+		return text
+	}
+	const left = "47 lines left out, offscreen and plain text first, from the bottom up; "
+	for name, tc := range map[string]struct {
+		change map[string]any
+		want   string
+	}{
+		"screen":     {nil, "\nnote: " + left + "phone_get_tree with max_nodes up to 300 shows more.\n"},
+		"one window": {map[string]any{"window": map[string]any{"id": 53}}, "\nnote: " + left + "phone_get_tree with the same window and max_nodes"},
+		"the most":   {map[string]any{"node_count": 300}, "\nnote: " + left + "scroll to bring them up.\n"},
+		"json":       {map[string]any{"format": "json", "nodes": []any{}}, `"note":"` + left},
+		"slow app":   {map[string]any{"app_slow": true, "omitted": nil, "node_count": 6}, "\nnote: parts are missing, because the app was slow to answer: read again in a moment.\n"},
+	} {
+		if text := render(tc.change); !strings.Contains(text, tc.want) {
+			t.Errorf("%s:\n%s", name, text)
+		}
+	}
+	for name, change := range map[string]map[string]any{
+		"whole":                   {"truncated": false, "omitted": nil},
+		"the walk ended too soon": {"omitted": nil},
+	} {
+		if text := render(change); strings.Contains(text, "left out") {
+			t.Errorf("%s:\n%s", name, text)
+		}
+	}
+}
+
+// A dark phone's tree is empty or that of a system bar: it says why, and how to see more.
+func TestTheTreeOfADarkPhoneSaysThatItIsDark(t *testing.T) {
+	for name, tc := range map[string]struct {
+		screen map[string]any
+		dark   bool
+	}{
+		"nothing to read":  {map[string]any{"screen_on": false, "error": "screen_off", "node_count": 0, "tree": ""}, true},
+		"as json":          {map[string]any{"screen_on": false, "error": "screen_off", "node_count": 0, "format": "json", "nodes": []any{}}, true},
+		"a system bar":     {map[string]any{"screen_on": false, "node_count": 1, "tree": "[7001] Button \"Back\""}, true},
+		"on":               {map[string]any{"screen_on": true, "node_count": 1, "tree": "[7001] Button \"Back\""}, false},
+		"on and no window": {map[string]any{"screen_on": true, "error": "no_active_window", "node_count": 0, "tree": ""}, false},
+		"guarded":          {map[string]any{"screen_on": false, "error": "blocked_app", "node_count": 0, "tree": ""}, false},
+	} {
+		sc := map[string]any{"format": "compact", "is_locked": false}
+		for k, v := range tc.screen {
+			sc[k] = v
+		}
+		raw, _ := json.Marshal(map[string]any{"screen": sc})
+		text, _ := renderToolResult(raw)
+		if dark := strings.Contains(text, "the screen is off") && strings.Contains(text, "wake"); dark != tc.dark {
+			t.Errorf("%s: says that it is dark: %v\n%s", name, dark, text)
+		}
+	}
+}
+
+// Neither answers with a tree, though return_tree is there for the other actions and is true when left out.
+func TestWakeAndLockPromiseNoTree(t *testing.T) {
+	for _, tool := range mcpTools {
+		if tool["name"] == "phone_global_action" && !strings.Contains(tool["description"].(string), "Both give no tree.") {
+			t.Errorf("phone_global_action: %s", tool["description"])
+		}
+	}
+}
+
 func TestLockReachesThePhone(t *testing.T) {
 	var got string
 	app := newBridgeApp(t, func(req bridgeRequest) any {
@@ -626,6 +878,19 @@ func TestHiddenProtectedContentIsExplained(t *testing.T) {
 	}
 	if !strings.Contains(text, "Clear all") {
 		t.Errorf("the rest of the tree is missing:\n%s", text)
+	}
+}
+
+// The buttons of DroidPod's own window look like any others, so its tree says whose they are.
+func TestOwnWindowIsTheOwners(t *testing.T) {
+	for own, want := range map[any]bool{true: true, nil: false} {
+		sc := map[string]any{"format": "compact", "package": "me.hyunseob.droidpod", "node_count": 1, "tree": "[7001] Button \"Add to Inbox\" click"}
+		if own != nil {
+			sc["owner_only"] = own
+		}
+		if text := renderScreen(sc); strings.Contains(text, "note: "+ownerOnlyNote) != want || !strings.Contains(text, "Add to Inbox") {
+			t.Errorf("owner_only %v:\n%s", own, text)
+		}
 	}
 }
 
@@ -794,6 +1059,178 @@ func TestScreenshotGrid(t *testing.T) {
 	}
 }
 
+// The file_id is part of the text block, next to screenshot_id: the JPEG itself never carries it.
+func TestScreenshotFileIdMetadata(t *testing.T) {
+	app := newBridgeApp(t, func(req bridgeRequest) any {
+		if req.Action != "screenshot" {
+			t.Errorf("unexpected action: %v", req)
+		}
+		if v, ok := req.Params["save_to_gallery"]; ok {
+			t.Errorf("save_to_gallery must not be sent any more: %v", v)
+		}
+		return map[string]any{"base64": "QUJD", "image_width": 540, "screenshot_id": "shot-1",
+			"file_id": "file_abcdefghijklmnopqrstuvwxyz012345", "file_id_ttl_seconds": 300}
+	})
+	resp := app.handleRPC(context.Background(), map[string]any{"id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "phone_screenshot"}})
+	content := resp["result"].(map[string]any)["content"].([]map[string]any)
+	meta := decode(t, content[1]["text"].(string))
+	if meta["file_id"] != "file_abcdefghijklmnopqrstuvwxyz012345" || meta["file_id_ttl_seconds"] != float64(300) ||
+		meta["screenshot_id"] != "shot-1" {
+		t.Fatalf("file_id metadata: %v", meta)
+	}
+	if _, has := meta["gallery"]; has {
+		t.Errorf("gallery must not be in the capture metadata: %v", meta)
+	}
+	_, call, _ := strings.Cut(meta["note"].(string), "phone_files ")
+	call, _, _ = strings.Cut(call, "}")
+	args := decode(t, strings.Replace(call, "<file_id>", "file_abc", 1)+"}")
+	if err := validateToolArgsErr("phone_files", args); err != nil || args["source"] != "file_abc" {
+		t.Errorf("the note gives no valid call of phone_files (%v): %v", err, meta["note"])
+	}
+
+	// Without a usable handle (best-effort issuing failed) the capture simply has none.
+	plain := newBridgeApp(t, func(req bridgeRequest) any {
+		return map[string]any{"base64": "QUJD", "screenshot_id": "shot-2"}
+	})
+	resp = plain.handleRPC(context.Background(), map[string]any{"id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "phone_screenshot"}})
+	content = resp["result"].(map[string]any)["content"].([]map[string]any)
+	meta = decode(t, content[1]["text"].(string))
+	if _, has := meta["file_id"]; has {
+		t.Fatalf("a capture without a handle must not report one: %v", meta)
+	}
+	if note, _ := meta["note"].(string); strings.Contains(note, "phone_files") {
+		t.Errorf("note mentions phone_files without a file_id: %q", note)
+	}
+}
+
+func TestPhoneFilesCopyReachesTheBridge(t *testing.T) {
+	var got bridgeRequest
+	app := newBridgeApp(t, func(req bridgeRequest) any {
+		got = req
+		return map[string]any{"outcome": outcomeSent, "destination": "gallery",
+			"file_name": "droidpod-20261218-223638.jpg",
+			"path":      "Pictures/DroidPod/droidpod-20261218-223638.jpg",
+			"uri":       "content://media/external/images/media/51", "size_bytes": 33799}
+	})
+	text, isErr := callTool(t, app, context.Background(), "phone_files", map[string]any{
+		"action": "copy", "source": "file_abcdefghijklmnopqrstuvwxyz012345", "destination": "gallery"})
+	if isErr {
+		t.Fatalf("phone_files copy failed: %s", text)
+	}
+	if got.Action != "files" || got.Params["action"] != "copy" || got.Params["source"] != "file_abcdefghijklmnopqrstuvwxyz012345" ||
+		got.Params["destination"] != "gallery" {
+		t.Fatalf("bridge request = %+v", got)
+	}
+	m := decode(t, text)
+	if m["outcome"] != outcomeSent || m["destination"] != "gallery" ||
+		m["file_name"] != "droidpod-20261218-223638.jpg" || m["path"] != "Pictures/DroidPod/droidpod-20261218-223638.jpg" ||
+		m["uri"] != "content://media/external/images/media/51" || m["size_bytes"] != float64(33799) {
+		t.Fatalf("copy result: %s", text)
+	}
+}
+
+func TestPhoneShareTakesOneSourceAndForwardsIt(t *testing.T) {
+	var got []bridgeRequest
+	code := ""
+	app := newBridgeApp(t, func(req bridgeRequest) any {
+		got = append(got, req)
+		if code != "" {
+			return map[string]any{"outcome": outcomeNotSent, "error_code": code, "error": "failed: " + code}
+		}
+		return map[string]any{"outcome": outcomeSent, "package": "com.example.notes", "launched": true, "path": "Pictures/DroidPod/a.png"}
+	})
+	for _, args := range []map[string]any{
+		{"app": "Notes", "file_id": "file_a"},
+		{"app": "Notes", "saved_operation_id": "copy-1"},
+		{"app": "Notes", "text": "hi"},
+	} {
+		got = nil
+		text, isErr := callTool(t, app, context.Background(), "phone_share", args)
+		if isErr || len(got) != 1 || got[0].Action != "share" {
+			t.Fatalf("%v: %s, bridge requests %+v", args, text, got)
+		}
+		for k, v := range args {
+			if got[0].Params[k] != v {
+				t.Errorf("%v: %s was not forwarded: %v", args, k, got[0].Params)
+			}
+		}
+		if m := decode(t, text); m["launched"] != true || m["path"] != "Pictures/DroidPod/a.png" {
+			t.Errorf("result: %s", text)
+		}
+	}
+
+	got = nil
+	for _, args := range []map[string]any{
+		{"app": "Notes"},
+		{"text": "hi"},
+		{"app": "Notes", "text": "hi", "file_id": "file_a"},
+		{"app": "Notes", "text": strings.Repeat("a", maxShareText+1)},
+		{"app": "Notes", "file_id": "content://media/1"},
+		{"app": "Notes", "text": "hi", "package": "com.example.other"},
+	} {
+		text, isErr := callTool(t, app, context.Background(), "phone_share", args)
+		if m := decode(t, text); !isErr || m["error_code"] != "invalid_args" || m["outcome"] != outcomeNotSent {
+			t.Errorf("%.80v: %.200s", args, text)
+		}
+	}
+	if len(got) != 0 {
+		t.Errorf("a refused call reached the phone: %+v", got)
+	}
+
+	code = "no_handler"
+	text, _ := callTool(t, app, context.Background(), "phone_share", map[string]any{"app": "Clock", "text": "hi"})
+	if hint, _ := decode(t, text)["hint"].(string); !strings.Contains(hint, "phone_files") {
+		t.Errorf("no_handler hint: %s", text)
+	}
+	// With the apps that do take it at hand, the hint points at them.
+	for _, code := range []string{"no_handler", "app_not_found"} {
+		m := map[string]any{"outcome": outcomeNotSent, "candidates": []any{map[string]any{"name": "Chat", "package": "com.example.chat"}}}
+		addHint(m, code)
+		if hint, _ := m["hint"].(string); !strings.Contains(hint, "candidates") || strings.Contains(hint, "phone_list_apps") {
+			t.Errorf("%s hint with candidates: %q", code, hint)
+		}
+	}
+	m := map[string]any{"outcome": outcomeNotSent}
+	addHint(m, "not_editable")
+	if hint, _ := m["hint"].(string); !strings.Contains(hint, "click it") {
+		t.Errorf("not_editable hint: %q", hint)
+	}
+}
+
+func TestPhoneFilesErrorsCarryHints(t *testing.T) {
+	cases := map[string]string{
+		"file_id_not_found":           "phone_screenshot",
+		"gallery_failed":              "Retry",
+		"storage_permission_required": "storage permission",
+	}
+	for code, want := range cases {
+		app := newBridgeApp(t, func(req bridgeRequest) any {
+			if req.Action != "files" {
+				t.Errorf("unexpected action %q", req.Action)
+			}
+			return map[string]any{"outcome": outcomeNotSent, "error_code": code, "error": "failed: " + code}
+		})
+		text, isErr := callTool(t, app, context.Background(), "phone_files", map[string]any{
+			"action": "copy", "source": "file_abcdefghijklmnopqrstuvwxyz012345", "destination": "gallery"})
+		if !isErr {
+			t.Fatalf("%s: expected an error: %s", code, text)
+		}
+		m := decode(t, text)
+		if m["outcome"] != outcomeNotSent || m["error_code"] != code {
+			t.Errorf("%s: %s", code, text)
+		}
+		if hint, _ := m["hint"].(string); !strings.Contains(hint, want) {
+			t.Errorf("%s: hint %q does not contain %q", code, hint, want)
+		}
+	}
+	// The picture is dropped then, however new it is.
+	if hint := errorHints["file_id_not_found"]; !strings.Contains(hint, "screen goes dark") {
+		t.Errorf("file_id_not_found hint: %q", hint)
+	}
+}
+
 func TestScreenshotZoom(t *testing.T) {
 	app := newBridgeApp(t, func(req bridgeRequest) any {
 		crop, ok := req.Params["crop"].(map[string]any)
@@ -810,6 +1247,66 @@ func TestScreenshotZoom(t *testing.T) {
 	crop, ok := meta["crop"].(map[string]any)
 	if !ok || meta["screenshot_id"] != "zoom" || crop["x"] != float64(24) || crop["coord_space"] != "screen" || meta["grid_step"] != float64(10) || meta["image_height"] != float64(300) || meta["screen_width"] != float64(1080) || !strings.Contains(meta["note"].(string), "top-left") {
 		t.Errorf("incorrect zoom metadata: %v", meta)
+	}
+	if !strings.Contains(meta["note"].(string), "This is full detail: if a map or plan lacks labels, phone_pinch") {
+		t.Errorf("a picture with every pixel does not say so: %v", meta["note"])
+	}
+}
+
+// Enlarging a picture is not zooming the map in it. Said only where a finer picture cannot show more.
+func TestFullDetailIsSaidOnlyOfAPictureThatHasIt(t *testing.T) {
+	for _, tc := range []struct {
+		shot string
+		says bool
+	}{
+		{`"image_width":1783,"crop":{"x":36,"y":709,"width":1783,"height":1055}`, true},
+		{`"image_width":928,"crop":{"x":928,"y":0,"width":928,"height":2160},"window":{"id":7}`, true},
+		{`"image_width":720,"crop":{"x":928,"y":0,"width":928,"height":2160},"window":{"id":7}`, false},
+		{`"image_width":999,"crop":{"x":0,"y":0,"width":1000,"height":500}`, false},
+		{`"image_width":1856`, false},
+		{`"image_width":720,"crop":{"x":0,"y":0}`, false},
+	} {
+		_, meta := screenshotContent(json.RawMessage(`{"base64":"QUJD","screenshot_id":"s",` + tc.shot + `}`))
+		note, _ := meta["note"].(string)
+		if strings.Contains(note, "This is full detail") != tc.says || !strings.Contains(note, "top-left") {
+			t.Errorf("%s: %s", tc.shot, note)
+		}
+	}
+}
+
+func TestInputThatClosedItsWindowIsNoError(t *testing.T) {
+	for _, tc := range []struct {
+		raw, want string
+	}{
+		{`{"outcome":"sent","window_gone":true,"screen":{"format":"compact","package":"com.shop","tree":"[1] Button"}}`, "The tree is of the window"},
+		{`{"outcome":"sent","window_gone":true,"windows":[{"id":7,"type":"app"}]}`, "pick the next window from windows"},
+		{`{"outcome":"sent","window_gone":true,"window":{"id":7}}`, "The picture shows the window"},
+		{`{"outcome":"sent","window_gone":true}`, "Do not repeat it; phone_status"},
+		{`{"outcome":"sent","screen":{"format":"compact"}}`, ""},
+	} {
+		text, isError := renderToolResult(json.RawMessage(tc.raw))
+		if isError || !strings.HasPrefix(text, `{"outcome":"sent"`) {
+			t.Errorf("%s: error=%v %s", tc.raw, isError, text)
+		}
+		if tc.want == "" && strings.Contains(text, "hint") || !strings.Contains(text, tc.want) {
+			t.Errorf("%s: got %s, want %q", tc.raw, text, tc.want)
+		}
+	}
+}
+
+func TestSlowAppAdvisesToRepeat(t *testing.T) {
+	for raw, isErr := range map[string]bool{
+		`{"outcome":"not_sent","error_code":"app_slow","error":"x"}`: true,
+		`{"matched":false,"budget_exhausted":true,"app_slow":true}`:  false,
+	} {
+		if text, isError := renderToolResult(json.RawMessage(raw)); isError != isErr || !strings.Contains(text, appSlowHint) {
+			t.Errorf("%s: error=%v %s", raw, isError, text)
+		}
+	}
+	// What the phone knows about this very selector comes before the usual advice, also with a popup open.
+	raw := `{"outcome":"not_sent","error_code":"no_match","error":"x","hint":"It is the text","screen":{"format":"compact","tree":"[1] Button","popup":{"id":7}}}`
+	if text, _ := renderToolResult(json.RawMessage(raw)); !strings.Contains(text, `"hint":"It is the text"`) || strings.Contains(text, errorHints["no_match"]) {
+		t.Errorf("no_match: %s", text)
 	}
 }
 
@@ -865,7 +1362,8 @@ func TestClickReturnsFreshScreenshotUnderSameLease(t *testing.T) {
 		if lease := app.lease.snapshot(req.CallerID); lease == nil || !lease.InFlight {
 			t.Errorf("lease no longer held during screenshot: %v", lease)
 		}
-		return map[string]any{"base64": "QUJD", "image_width": 540, "screenshot_id": "new"}
+		return map[string]any{"base64": "QUJD", "image_width": 540, "screenshot_id": "new",
+			"file_id": "file_returned01", "file_id_ttl_seconds": 300}
 	})
 	ctx := withCaller(context.Background(), fullCaller)
 	msg := map[string]any{"id": 4, "method": "tools/call", "params": map[string]any{"name": "phone_click", "arguments": map[string]any{
@@ -878,13 +1376,16 @@ func TestClickReturnsFreshScreenshotUnderSameLease(t *testing.T) {
 	body := content[1]["text"].(string)
 	meta := decode(t, strings.SplitN(body, "\n", 2)[0])
 	if meta["outcome"] != outcomeSent || meta["x"] != float64(314) || meta["screenshot"].(map[string]any)["screenshot_id"] != "new" ||
+		meta["screenshot"].(map[string]any)["file_id"] != "file_returned01" ||
+		meta["screenshot"].(map[string]any)["file_id_ttl_seconds"] != float64(300) ||
 		!strings.Contains(body, "board") || strings.Contains(body, "QUJD") {
 		t.Fatal(body)
 	}
 }
 
 func TestClickCaptureFailureNeverRetriesOrReclassifiesClick(t *testing.T) {
-	for _, code := range []string{"blocked_app", "protected_ui", "blocked_notification", "unsupported", "screenshot_failed", "paused", "revoked", "malformed"} {
+	// A pause: TestNothingReadLeavesAfterAPause.
+	for _, code := range []string{"blocked_app", "protected_ui", "blocked_notification", "unsupported", "screenshot_failed", "revoked", "malformed"} {
 		t.Run(code, func(t *testing.T) {
 			var app *App
 			b := &scriptBridge{}
@@ -893,11 +1394,10 @@ func TestClickCaptureFailureNeverRetriesOrReclassifiesClick(t *testing.T) {
 			app = newBridgeApp(t, func(req bridgeRequest) any {
 				b.record(req)
 				if req.Action == "click" {
-					return map[string]any{"outcome": outcomeSent, "method": "gesture_xy", "screen": compactScreen("old tree")}
+					return map[string]any{"outcome": outcomeSent, "method": "gesture_xy", "screen": compactScreen("old tree"),
+						"messages": []any{map[string]any{"package": "com.example", "text": "old message"}}}
 				}
 				switch code {
-				case "paused":
-					app.setPaused(true)
 				case "revoked":
 					cancel(errAccessRevoked)
 				case "malformed":
@@ -917,7 +1417,7 @@ func TestClickCaptureFailureNeverRetriesOrReclassifiesClick(t *testing.T) {
 				!strings.Contains(body, "Do not repeat") || strings.Join(b.list(), ",") != "click,screenshot" {
 				t.Fatalf("result: %v, calls: %v", body, b.list())
 			}
-			if (code == "paused" || code == "revoked") && strings.Contains(body, "old tree") {
+			if gone := code == "revoked"; gone == strings.Contains(body, "old message") || gone && strings.Contains(body, "old tree") {
 				t.Fatal(body)
 			}
 		})
@@ -933,6 +1433,7 @@ func TestClickOnlyCapturesOnExplicitOptInAndConfirmedDelivery(t *testing.T) {
 	}{
 		{"invalid", "true", outcomeNotSent, 0}, {"off", false, outcomeSent, 1}, {"omitted", nil, outcomeSent, 1},
 		{"unknown", true, outcomeUnknown, 1}, {"refused", true, outcomeNotSent, 1}, {"protected", true, outcomeSent, 1}, {"pause", true, outcomeSent, 1},
+		{"app_slow", true, outcomeSent, 1}, {"internal_error", true, outcomeSent, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var app *App
@@ -940,6 +1441,9 @@ func TestClickOnlyCapturesOnExplicitOptInAndConfirmedDelivery(t *testing.T) {
 			app = newBridgeApp(t, func(req bridgeRequest) any {
 				b.record(req)
 				m := map[string]any{"outcome": tc.outcome}
+				if tc.name == "app_slow" || tc.name == "internal_error" {
+					m["screen_unread"] = tc.name
+				}
 				if tc.name == "protected" {
 					m["screen"] = map[string]any{"error": "blocked_app"}
 				}
@@ -956,6 +1460,9 @@ func TestClickOnlyCapturesOnExplicitOptInAndConfirmedDelivery(t *testing.T) {
 			out := decode(t, strings.SplitN(body, "\n", 2)[0])
 			if out["outcome"] != tc.outcome || b.count("click") != tc.wantClicks || b.count("screenshot") != 0 {
 				t.Fatalf("%s calls=%v", body, b.list())
+			}
+			if out["screen_unread"] != nil && out["screenshot_error"] != tc.name {
+				t.Fatalf("%s: the picture is missing for the same reason as the screen", body)
 			}
 		})
 	}

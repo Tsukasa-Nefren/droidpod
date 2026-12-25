@@ -71,7 +71,7 @@ public class GuardAppsTest {
     }
 
     private static SensitiveApps list() {
-        return Prefs.sensitiveApps(TestApp.app());
+        return Prefs.savedSensitiveApps(TestApp.app());
     }
 
     private static Node view(String pkg, int top, int bottom) {
@@ -119,6 +119,41 @@ public class GuardAppsTest {
     }
 
     @Test
+    public void anotherDroidPodIsOutOfReachWhateverTheSwitchSays() throws Exception {
+        String other = BridgeService.PACKAGE + ".fold6";
+        TestApp.allow(true, false, true, true);
+        NotificationBridgeService listener = NotificationBridgeService.instance;
+        listener.onNotificationPosted(posted(WORK, 1, "Acme Chat", "Payroll is late again"));
+        listener.onNotificationPosted(posted(other, 1, "DroidPod Fold6", "Serving MCP over Tailscale Funnel."));
+        listener.onNotificationPosted(posted(other, 2, "DroidPod Fold6", "Claude wants to connect"));
+        save(list().protect(WORK));
+        Prefs.setSensitiveGuard(TestApp.app(), false);
+        A11y a = new A11y();
+        a.app("Acme", view(WORK, 0, 470).add(view(WORK, 0, 40).text("Payroll")));
+        assertFalse("nothing to protect", Prefs.sensitiveGuardEnabled(TestApp.app()));
+        assertTrue(a.capture("{}").contains("Payroll"));
+
+        install(other, "DroidPod Fold6");
+        assertTrue("the switch is still off for the owner's list", a.capture("{}").contains("Payroll"));
+        a.service.guardPixels();
+        assertEquals("[" + WORK + "]", listed(listener).toString());
+        assertFalse(new Bridge(new Transcript()).dispatch("status", "{}").getBoolean("sensitive_guard"));
+        a.clear().app("DroidPod Fold6", view(other, 0, 470).add(view(other, 0, 40).text("Pairing code 123456")));
+        assertEquals(other, a.service.sensitiveOnScreen());
+        assertFalse(a.capture("{}").contains("123456"));
+        refuses(() -> a.service.guardScreen(true), "blocked_app");
+        refuses(a.service::guardPixels, "blocked_app");
+        assertEquals("blocked_app", new Bridge(new Transcript()).dispatch("open_app", "{\"app\":\"DroidPod Fold6\"}").optString("error_code"));
+        for (GuardAppList.Row row : GuardAppList.load(TestApp.app()).rows) assertFalse("nothing to choose", other.equals(row.entry));
+
+        a.clear().app("Acme", view(WORK, 0, 470).add(view(WORK, 0, 40).text("Payroll")));
+        Prefs.setSensitiveGuard(TestApp.app(), true);
+        assertTrue("known at once, not with the next notification",
+                NotificationBridgeService.protectedTexts().contains("payroll is late again"));
+        refuses(() -> a.service.guardScreen(true), "blocked_app");
+    }
+
+    @Test
     public void screensFollowTheListAtOnce() throws Exception {
         A11y a = new A11y();
         a.app("Acme", view(WORK, 0, 470).add(view(WORK, 0, 40).text("Payroll is late")));
@@ -141,6 +176,22 @@ public class GuardAppsTest {
         save(list().unprotect(VAULT));
         assertNull("removed by the owner", a.service.sensitiveOnScreen());
         assertTrue(a.capture("{}").contains("Vault"));
+    }
+
+    /** An app at work answers late or not at all, and its window is still its own. */
+    @Test
+    public void aWindowKeepsItsAppWhileItShowsNothing() throws Exception {
+        A11y a = new A11y();
+        a.app("Acme", view(WORK, 0, 235));
+        AccessibilityWindowInfo vault = a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "Vault",
+                new Rect(0, 235, 320, 470), view(VAULT, 235, 470));
+        save(list().unprotect(VAULT));
+        assertNull(a.service.sensitiveOnScreen());
+        shadowOf(vault).setRoot(null);
+        save(list().protect(VAULT));
+        assertEquals(VAULT, a.service.sensitiveOnScreen());
+        a.clear().app("Acme", view(WORK, 0, 470));
+        assertNull("gone with its window", a.service.sensitiveOnScreen());
     }
 
     @Test
@@ -173,6 +224,61 @@ public class GuardAppsTest {
         refuses(a.service::guardPixels, "screenshot_failed");
     }
 
+    /** Beside an app that answers, one that says nothing is not taken for harmless: it may be the protected one. */
+    @Test
+    @org.robolectric.annotation.Config(shadows = {SlowApps.Window.class, SlowApps.View.class, SlowApps.Service.class})
+    public void aProtectedAppThatNeverAnswersIsNotOverlooked() throws Exception {
+        save(list().protect(WORK));
+        for (boolean known : new boolean[] {false, true}) {
+            SlowApps.reset();
+            A11y a = new A11y();
+            a.app("Home", view("com.example.home", 0, 235));
+            a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "Work", new Rect(0, 235, 320, 470), view(WORK, 235, 470));
+            if (known) assertEquals(WORK, a.service.sensitiveOnScreen());
+            SlowApps.takes(WORK, SlowApps.NEVER);
+            for (Guarded look : new Guarded[] {() -> a.service.guardScreen(true), () -> a.service.guardScreen(false), a.service::guardPixels}) {
+                Ask.begin(android.os.SystemClock.uptimeMillis() + 15_000);
+                try {
+                    refuses(look, "blocked_app");
+                    assertTrue("nobody knows who it is", known);
+                } catch (Ask.AppSlow e) {
+                    assertFalse(known);
+                } finally {
+                    Ask.end();
+                }
+            }
+        }
+        SlowApps.reset();
+    }
+
+    private static Node web(Node n) {
+        n.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "x");
+        return n;
+    }
+
+    /** What a long web page holds is the page's own: it neither uses up the check nor hides a view beside it. */
+    @Test
+    public void aLongWebPageDoesNotStopTheCheck() throws Exception {
+        String web = "com.example.browser";
+        install(WORK, "Acme Chat");
+        save(list().protect(WORK));
+        A11y a = new A11y();
+        Node page = web(Node.of(web, "android.webkit.WebView", 0, 40, 320, 470));
+        for (int i = 0; i < PhoneAccessibilityService.MAX_VISIT + 5; i++) page.add(web(view(web, 40, 90)));
+        Node host = Node.of(web, "android.webkit.WebView", 0, 40, 320, 470).add(page);
+        a.app("Browser", view(web, 0, 470).add(host));
+        a.service.guardPixels();
+        a.clear().app("Browser", view(web, 0, 470).add(host, view(web, 0, 40).add(view(WORK, 0, 40).text("Payroll"))));
+        refuses(a.service::guardPixels, "blocked_app");
+        a.clear().app("Browser", view(web, 0, 470).add(view(web, 0, 40).add(view(WORK, 0, 40).text("Payroll")), host));
+        refuses(a.service::guardPixels, "blocked_app");
+        // The page as a whole can still be a picture of the app; an app that hands out its own page is covered anyway.
+        a.clear().app("Browser", view(web, 0, 470).add(Node.of(web, "android.webkit.WebView", 0, 40, 320, 470).desc("Acme Chat").add(page)));
+        refuses(a.service::guardPixels, "blocked_app");
+        a.clear().app("Work", view(WORK, 0, 470).add(web(view(WORK, 0, 470))));
+        refuses(a.service::guardPixels, "blocked_app");
+    }
+
     /** A window's content with this many views in it, itself not counted. */
     private static Node crowd(int views) {
         Node root = view("com.example.home", 0, 470);
@@ -192,6 +298,65 @@ public class GuardAppsTest {
         refuses(a.service::guardPixels, "blocked_app");
         save(list().unprotect(WORK));
         a.service.guardPixels();
+    }
+
+    /** A card can have its name only as the name of a group (Android 14) or as a tooltip. */
+    @Test
+    public void recentsCardNamedAsAGroupIsNotCaptured() throws Exception {
+        String home = "com.example.home";
+        install(WORK, "Acme Chat");
+        save(list().protect(WORK));
+        A11y a = new A11y();
+        a.app("Recents", view(home, 0, 470).add(view(home, 20, 400).title("Acme Chat")));
+        refuses(a.service::guardPixels, "blocked_app");
+        a.clear().app("Recents", view(home, 0, 470).add(view(home, 20, 400).tooltip("Acme Chat")));
+        refuses(a.service::guardPixels, "blocked_app");
+        a.clear().app("Recents", view(home, 0, 470).add(view(home, 20, 400).title("Acme Chatter")));
+        a.service.guardPixels();
+    }
+
+    @Test
+    public void recentsCardWithALongerNameIsNotCaptured() throws Exception {
+        String home = "com.example.home";
+        install(WORK, "Acme Chat");
+        packageNamed(home, "Home");
+        activity(home, Intent.CATEGORY_HOME);
+        save(list().protect(WORK));
+        A11y a = new A11y();
+        // The task has a name of its own, sits in the work profile, or shares its card with another app.
+        for (String card : new String[] {"Acme Chat Payroll", "Work Acme\u00a0Chat", "News, Acme Chat"}) {
+            a.clear().app("Recents", view(home, 0, 470).add(view(home, 20, 400).desc(card)));
+            refuses(a.service::guardPixels, "blocked_app");
+            a.clear().app("Recents", view(home, 0, 470).add(view(home, 20, 400).text(card)));
+            refuses(a.service::guardPixels, "blocked_app");
+            a.clear().app("Recents", view(home, 0, 470).add(view(home, 20, 60).desc(card)));
+            a.service.guardPixels(); // an icon, not a picture of the app
+            Node beside = view(home, 20, 60).desc(card);
+            beside.info.setViewIdResourceName(home + ":id/snapshot");
+            a.clear().app("Recents", view(home, 0, 470).add(beside));
+            refuses(a.service::guardPixels, "blocked_app"); // a card that sticks out of the edge
+            a.clear().app("Reader", view("com.example.reader", 0, 470).add(view("com.example.reader", 20, 400).text(card)));
+            a.service.guardPixels(); // an article about it
+        }
+        a.clear().app("Recents", view(home, 0, 470).add(view(home, 20, 400).desc("Acme Chatter")));
+        a.service.guardPixels();
+    }
+
+    /** An edition's own card holds the name of the DroidPod beside it: "DroidPod Fold6". */
+    @Test
+    public void theOwnCardIsNotTakenForAnotherDroidPod() throws Exception {
+        String home = "com.example.home";
+        packageNamed(BridgeService.PACKAGE, "DroidPod Fold6");
+        install(BridgeService.PACKAGE + ".fold6", "DroidPod");
+        packageNamed(home, "Home");
+        activity(home, Intent.CATEGORY_HOME);
+        A11y a = new A11y();
+        a.app("Recents", view(home, 0, 470).add(view(home, 20, 400).desc("DroidPod Fold6")));
+        a.service.guardPixels();
+        for (String card : new String[] {"DroidPod", "Work DroidPod", "DroidPod Fold6 and DroidPod"}) {
+            a.clear().app("Recents", view(home, 0, 470).add(view(home, 20, 400).desc(card)));
+            refuses(a.service::guardPixels, "blocked_app");
+        }
     }
 
     @Test
@@ -224,6 +389,27 @@ public class GuardAppsTest {
         save(list().unprotect(WORK));
         assertTrue(a.capture("{}").contains("Payroll"));
         assertTrue(listed(listener).contains(WORK));
+    }
+
+    /** An app's name in place of its package finds nothing; the answer says so and does not tell which apps are protected. */
+    @Test
+    public void aFilterThatMatchesNothingIsExplained() throws Exception {
+        TestApp.allow(true, false, true, true);
+        NotificationBridgeService listener = NotificationBridgeService.instance;
+        listener.onNotificationPosted(posted(WORK, 1, "Acme Chat", "Payroll is late again"));
+        listener.onNotificationPosted(posted("com.example.news", 2, "News", "Rain at noon today"));
+        save(list().protect(WORK));
+        JSONObject hit = listener.getNotifications("example.news", 30, false);
+        assertEquals(1, hit.getInt("count"));
+        assertFalse(hit.toString(), hit.has("hint"));
+        String byName = listener.getNotifications("News", 30, false).toString();
+        assertTrue(byName, byName.contains("\"count\":0") && byName.contains("not the app's name"));
+        for (String filter : new String[] {WORK, "com.example.missing"}) {
+            assertEquals(filter, byName, listener.getNotifications(filter, 30, false).toString());
+        }
+        JSONObject unfiltered = listener.getNotifications("", 30, true);
+        assertEquals(unfiltered.toString(), 0, unfiltered.getInt("count"));
+        assertFalse(unfiltered.toString(), unfiltered.has("hint"));
     }
 
     @Test
@@ -334,7 +520,8 @@ public class GuardAppsTest {
                     ReflectionHelpers.ClassParameter.from(target.getClass(), target));
             // The reply is out and waits for the app; only then does the owner act.
             Thread owner = new Thread(() -> {
-                while (ReflectionHelpers.getField(listener, "ackLatch") == null) Thread.yield();
+                NotificationActions actions = ReflectionHelpers.getField(listener, "actions");
+                while (actions.acks.isEmpty()) Thread.yield();
                 if (protect) save(list().protect(WORK));
                 listener.onNotificationRemoved(sbn);
             });

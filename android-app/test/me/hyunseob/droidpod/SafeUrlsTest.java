@@ -56,5 +56,13 @@ final class SafeUrlsTest {
         };
         for (String u : others) Check.that(!SafeUrls.isOwnHost(u, own), "not an own page: " + u);
         Check.that(!SafeUrls.isOwnHost("https://example.com/", ""), "no own URL yet: nothing is own");
+        String mine = "https://droidpod-fold6.tail1234.ts.net/mcp";
+        for (String u : new String[] {"https://droidpod.tail1234.ts.net/scripts", "https://DroidPod-1.tail1234.ts.net"}) {
+            Check.that(SafeUrls.isOwnHost(u, mine), "another DroidPod's page must be refused: " + u);
+        }
+        for (String u : new String[] {"https://nas.tail1234.ts.net/", "https://droidpod.tail9.ts.net/", "https://droidpod.example.com/",
+                "https://droidpod/", "droidpod"}) {
+            Check.that(!SafeUrls.isOwnHost(u, mine), "nothing of this tailnet's DroidPods: " + u);
+        }
     }
 }

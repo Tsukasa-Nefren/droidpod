@@ -302,7 +302,8 @@ final class Updater {
             }
         });
         Log.i(TAG, "update check: latest=" + version + " newer=" + !latest.isEmpty());
-        if (!latest.isEmpty() && !latest.equals(sp.getString(Prefs.KEY_UPDATE_NOTIFIED, ""))) {
+        // A copy with another signature can never install it; its card in the app still names the release.
+        if (!latest.isEmpty() && isOfficial(ctx) && !latest.equals(sp.getString(Prefs.KEY_UPDATE_NOTIFIED, ""))) {
             sp.edit().putString(Prefs.KEY_UPDATE_NOTIFIED, latest).apply();
             notify(ctx, ctx.getString(R.string.update_available_title, latest),
                     ctx.getString(R.string.update_available_body));

@@ -1,5 +1,7 @@
 package me.hyunseob.droidpod;
 
+import static org.junit.Assert.assertTrue;
+
 import java.io.IOException;
 import org.json.JSONObject;
 import org.junit.Before;
@@ -27,6 +29,19 @@ public class BridgeControlTest {
         if (tsfunnel != null) tsfunnel.status(statusJson);
         ControlClient.pollControl(TestApp.app());
         log.effects();
+    }
+
+    /** Paused while tsfunnel was starting: nobody could be told then, so it is told as soon as it listens. */
+    @Test
+    public void aPauseDuringTheLaunchIsToldOnceTsfunnelListens() throws Exception {
+        BridgeService.setPaused(TestApp.app(), true);
+        TestApp.settle();
+        try (FakeTsfunnel tsfunnel = new FakeTsfunnel()) {
+            tsfunnel.status("{\"paused\":false,\"client_count\":0}").answer("/control/pause", 200, "{\"ok\":true}");
+            new Bridge(new Transcript()).running(true).says("CONTROL_LISTENING=127.0.0.1:18788");
+            String sent = tsfunnel.takeRequests();
+            assertTrue(sent, sent.contains("POST /control/pause {\"paused\":true"));
+        }
     }
 
     @Test

@@ -9,6 +9,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -158,6 +159,36 @@ public class BridgeDispatchTest {
         Golden.check("rpc-installed-apps", log.text());
     }
 
+    /** phone_list_apps with the same word finds no more than this did: what helps is the whole list, or a name that begins like it. */
+    @Test
+    public void anAppThatIsNotThereNamesThoseThatBeginLikeIt() throws Exception {
+        Bridge b = new Bridge(new Transcript());
+        labelled("com.android.messaging", "Messaging");
+        labelled("com.example.mail", "Mail");
+        for (String[] c : new String[][] {{"Messages", "Messaging"}, {" MESSage+", "Messaging"}, {"Mess up", "Messaging"},
+                {"WhatsApp", ""}, {"Maps", ""}, {"Mesa", ""}, {"com.example.missing", ""}}) {
+            JSONObject r = b.dispatch("open_app", new JSONObject().put("app", c[0]).toString());
+            assertEquals(c[0], "app_not_found", r.optString("error_code"));
+            assertEquals(c[0], "not_sent", r.optString("outcome"));
+            JSONArray near = r.optJSONArray("candidates");
+            assertEquals(c[0] + r, c[1], near == null ? "" : near.getJSONObject(0).getString("name"));
+            assertEquals(r.toString(), near == null ? 0 : 1, near == null ? 0 : near.length());
+            String hint = r.optString("hint");
+            assertEquals(hint, near != null, hint.contains("candidates"));
+            assertEquals(hint, true, hint.contains("phone_list_apps without query") && hint.contains("another name"));
+        }
+        for (int i = 0; i < 9; i++) labelled("com.example.mess" + (char) ('a' + i), "Messe " + i);
+        assertEquals(8, b.dispatch("open_app", "{\"app\":\"Messages\"}").getJSONArray("candidates").length());
+        assertEquals("one that has the word is meant", "sent", b.dispatch("open_app", "{\"app\":\"messag\"}").optString("outcome"));
+    }
+
+    private static void labelled(String pkg, String label) throws Exception {
+        launcher(pkg, "Main");
+        ActivityInfo info = shadowOf(TestApp.app().getPackageManager()).addActivityIfNotPresent(new ComponentName(pkg, pkg + ".Main"));
+        info.nonLocalizedLabel = label;
+        shadowOf(TestApp.app().getPackageManager()).addOrUpdateActivity(info);
+    }
+
     private static void launcher(String pkg, String activity) throws Exception {
         ComponentName name = new ComponentName(pkg, pkg + "." + activity);
         shadowOf(TestApp.app().getPackageManager()).addActivityIfNotPresent(name);
@@ -204,7 +235,8 @@ public class BridgeDispatchTest {
 
         log.title("the journal keeps the last five inputs");
         for (int i = 1; i <= 6; i++) b.call("click", "{\"node_id\":" + i + "}");
-        JSONArray journal = ReflectionHelpers.callStaticMethod(RpcDispatcher.class, "journalJson");
+        JSONArray journal = ReflectionHelpers.callStaticMethod(RpcDispatcher.class, "journalJson",
+                ClassParameter.from(String.class, ""));
         for (String line : Bridge.stable(journal.toString(2)).split("\n")) log.text("  " + line);
 
         log.title("status issues, every service enabled and every permission granted");
@@ -242,7 +274,8 @@ public class BridgeDispatchTest {
     private static String issues(boolean accessibility, boolean listener, boolean granted,
             boolean battery, boolean notifications) {
         JSONArray issues = ReflectionHelpers.callStaticMethod(RpcDispatcher.class, "collectStatusIssues",
-                ClassParameter.from(boolean.class, accessibility), ClassParameter.from(boolean.class, listener),
+                ClassParameter.from(boolean.class, accessibility), ClassParameter.from(Boolean.class, accessibility),
+                ClassParameter.from(boolean.class, listener),
                 ClassParameter.from(boolean.class, granted),
                 ClassParameter.from(boolean.class, battery), ClassParameter.from(boolean.class, notifications));
         return issues.toString();
@@ -362,6 +395,8 @@ public class BridgeDispatchTest {
             rpc(log, tsfunnel, base, "POST", "/rpc", "not json");
             rpc(log, tsfunnel, base, "POST", "/rpc", "");
             rpc(log, tsfunnel, base, "POST", "/rpc", "[1,2]");
+            assertNotEquals(0L, BridgeState.get().rpcLastAt);
+            BridgeState.update(s -> s.rpcLastAt = 0);
             rpc(log, tsfunnel, base, "GET", "/rpc", "");
             rpc(log, tsfunnel, base, "POST", "/", "{\"action\":\"pairing_code\"}");
             rpc(log, tsfunnel, base, "POST", "/rpc/extra", "{\"action\":\"pairing_code\"}");
@@ -371,6 +406,13 @@ public class BridgeDispatchTest {
             rpc(log, new LocalLink("0000000000000000000000000000000000000000000000000000000000000000"), base,
                     "POST", "/rpc", "{\"action\":\"pairing_code\"}");
             rpc(log, new LocalLink(""), base, "POST", "/rpc", "{\"action\":\"pairing_code\"}");
+            assertEquals(0L, BridgeState.get().rpcLastAt);
+            for (String path : new String[]{LocalLink.FILE_UPLOAD_PATH, LocalLink.FILE_DOWNLOAD_PATH}) {
+                BridgeState.update(s -> s.rpcLastAt = 0);
+                // An authenticated arrival counts even if its file arguments are rejected.
+                tsfunnel.call(base, "POST", path, "{}".getBytes(StandardCharsets.UTF_8), 1500, 5000);
+                assertNotEquals(path, 0L, BridgeState.get().rpcLastAt);
+            }
         }
         log.effects();
         Golden.check("rpc-local-link", log.text());

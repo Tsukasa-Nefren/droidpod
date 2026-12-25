@@ -1,7 +1,7 @@
 package me.hyunseob.droidpod;
 
-import android.accessibilityservice.AccessibilityService;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
@@ -29,6 +29,9 @@ import android.view.RoundedCorner;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -38,8 +41,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  * window that never takes touch or focus:
  *   1. Edge glow. A blue line on the real display outline (per-corner radii)
  *      with a halo falling off inward. A brighter segment travels clockwise
- *      around the whole outline at an even speed, measured along the true arc
- *      length, so it never slows in a corner and has no seam.
+ *      around the whole outline, measured along the true arc length, so it
+ *      never slows in a corner and has no seam. It travels while a call runs and
+ *      for one lap after the last one, then comes to rest where it is: a moving
+ *      light means that an agent is at work, a resting one that it holds the
+ *      screen.
  *   2. Status label. One small pill reading "<agent> is controlling", above the
  *      navigation inset. When an input lands near it, it slides up to sit just
  *      above the input, so it never covers the app's top bar; only when that
@@ -58,11 +64,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * Frame cadence: display rate while the cursor, the label or a fade is moving,
  * because a sharp pointer crossing the screen shows every dropped frame. While
- * the lease is only held the sole motion is the highlight, a soft blob several
- * hundred pixels long moving about 800 dp/s; that is drawn at roughly 60 fps
- * (every second vsync on a 120 Hz panel), which keeps it smooth at half the
- * composition work. Frames stop once the overlay has faded out and its view
- * has been removed.
+ * only the highlight travels, a soft blob several hundred pixels long moving
+ * about 800 dp/s, it is drawn at roughly 60 fps (every second vsync on a 120 Hz
+ * panel), which keeps it smooth at half the composition work. Once it rests
+ * nothing is drawn any more, for as long as the lease is held: whatever changes
+ * the picture has to ask for a new one itself, and what changes by time alone
+ * is woken up for once (see nextChange).
  *
  * Coordinates are screen coordinates, the same space dispatchGesture uses. The
  * window is filtered out of PhoneAccessibilityService.windowsSafe() by title.
@@ -73,6 +80,8 @@ public final class AgentOverlay {
 
     // ------------------------------------------------------------- lifecycle
     private static final long DEFAULT_IDLE_TTL_MS = 10_000L;
+    /** No call takes this long. One whose end never came must not keep the overlay up. */
+    private static final long CALL_MAX_MS = 60_000L;
     /** Master fade when control begins / when the lease expires. */
     private static final long FADE_IN_MS = 180L;
     private static final long FADE_OUT_MS = 240L;
@@ -81,11 +90,14 @@ public final class AgentOverlay {
     private static final float ENERGY_RISE_SEC = 0.16f;
     private static final float ENERGY_FALL_SEC = 0.70f;
     /** Frame rate while only the highlight is moving. */
-    private static final float HOLD_FPS = 60f;
+    private static final float LIGHT_FPS = 60f;
 
     // ------------------------------------------------------------- edge glow
     /** One lap of the highlight around the display outline. */
     private static final long SHIMMER_PERIOD_MS = 3200L;
+    /** How long the highlight takes to get up to speed, and to come to rest at the end of its last lap. */
+    private static final long LIGHT_START_MS = 500L;
+    private static final long LIGHT_STOP_MS = 1000L;
     /** Length of the highlight as a share of the perimeter. */
     private static final float SHIMMER_SPAN = 0.15f;
     private static final float CORE_DP = 2.75f;
@@ -274,7 +286,9 @@ public final class AgentOverlay {
             + "    return half4(half3(col * a), half(a));\n"
             + "}\n";
 
-    private final AccessibilityService service;
+    private static final AtomicInteger lastId = new AtomicInteger();
+
+    private final PhoneAccessibilityService service;
     private final WindowManager wm;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final float density;
@@ -289,22 +303,47 @@ public final class AgentOverlay {
 
     // Everything below is touched on the main thread only.
     private OverlayView view;
+    private String currentOwner;
     private boolean attached;
     private boolean suppressed;
     /** While an injected gesture is in flight the overlay steps aside (some apps refuse touches over any visible overlay). */
     private int passthroughDepth;
     private boolean passthrough;
 
-    private boolean inFlight;
+    /** Whose each call that runs now is, by the id onActionStart gave it. Several agents can be at work. */
+    private final Map<Integer, Call> running = new HashMap<>();
+    /** The leases of the clients whose calls have ended, by client id. */
+    private final Map<String, Lease> leases = new HashMap<>();
     private boolean visible;
-    private long shownAt;
     private long fadeOutAt;
     private long activeUntil;
+    /** When the highlight comes to rest, once no call runs. */
+    private long restAt;
 
-    private final Runnable expireTask = this::beginFadeOut;
+    private final Runnable expireTask = this::leaseOver;
     private final Runnable detachTask = this::detachNow;
 
-    public AgentOverlay(AccessibilityService service) {
+    private static final class Call {
+        final String client;
+        final String owner;
+
+        Call(String client, String owner) {
+            this.client = client;
+            this.owner = owner;
+        }
+    }
+
+    private static final class Lease {
+        final String owner;
+        final long until;
+
+        Lease(String owner, long until) {
+            this.owner = owner;
+            this.until = until;
+        }
+    }
+
+    public AgentOverlay(PhoneAccessibilityService service) {
         this.service = service;
         this.wm = (WindowManager) service.getSystemService(Context.WINDOW_SERVICE);
         DisplayMetrics dm = service.getResources().getDisplayMetrics();
@@ -316,23 +355,33 @@ public final class AgentOverlay {
     /**
      * An agent started an action: show the overlay if needed and lift the glow.
      * The action name is part of the caller's contract; nothing is drawn from it.
+     *
+     * @return the id to end it with, never 0
      */
-    public void onActionStart(String callerName, String action) {
+    public int onActionStart(String callerName, String action) {
+        return onActionStart(callerName, action, "");
+    }
+
+    public int onActionStart(String callerName, String action, String callerId) {
         final String owner = sanitizeOwner(callerName);
-        shownHint = true;
+        final int id = lastId.incrementAndGet();
+        shownHint = service.blackScreen == null;
         main.post(() -> {
             main.removeCallbacks(expireTask);
             main.removeCallbacks(detachTask);
             long now = SystemClock.uptimeMillis();
-            inFlight = true;
+            running.put(id, new Call(callerId, owner));
+            main.postDelayed(() -> ended(id, "", 1L), CALL_MAX_MS);
             activeUntil = now + ACTION_MIN_MS;
             fadeOutAt = 0L;
             boolean fresh = !visible;
-            if (fresh) {
-                visible = true;
-                shownAt = now;
+            visible = true;
+            currentOwner = owner;
+            shownHint = service.blackScreen == null;
+            if (!shownHint) {
+                service.blackScreen.setOwner(owner);
+                return;
             }
-            shownHint = true;
             ensureAttached();
             if (view != null) {
                 if (fresh) view.resetForShow(now);
@@ -341,18 +390,91 @@ public final class AgentOverlay {
                 view.postInvalidateOnAnimation();
             }
         });
+        return id;
     }
 
-    /** The action finished; the overlay stays in its held state until the lease runs out. */
-    public void onActionEnd(long leaseTtlMs) {
+    /** The action finished; the overlay stays until no call runs and every client's lease is over. */
+    public void onActionEnd(int id, String callerId, long leaseTtlMs) {
         final long holdMs = leaseTtlMs > 0 ? leaseTtlMs : DEFAULT_IDLE_TTL_MS;
+        main.post(() -> ended(id, callerId, holdMs));
+    }
+
+    private void ended(int id, String callerId, long holdMs) {
+        // hideNow has forgotten it: what is shown now belongs to a later call.
+        Call call = running.remove(id);
+        if (call == null) return;
+        if (running.isEmpty()) restAt = SystemClock.uptimeMillis() + SHIMMER_PERIOD_MS;
+        leases.merge(callerId, new Lease(call.owner, SystemClock.uptimeMillis() + holdMs), (a, b) -> a.until > b.until ? a : b);
+        expireWhenIdle();
+    }
+
+    /** A client gave the screen up: the overlay goes at once, unless another one uses the phone. */
+    public void onRelease(String callerId) {
+        release(callerId, false);
+    }
+
+    /** A client lost its access: what it still has running counts no longer, nor leaves a lease when it ends. */
+    void onRevoke(String callerId) {
+        release(callerId, true);
+    }
+
+    private void release(String callerId, boolean revoked) {
         main.post(() -> {
-            inFlight = false;
-            if (!visible) return;
-            main.removeCallbacks(expireTask);
-            main.postDelayed(expireTask, holdMs);
-            if (view != null) view.postInvalidateOnAnimation();
+            if (revoked && running.values().removeIf(c -> c.client.equals(callerId)) && running.isEmpty()) {
+                restAt = SystemClock.uptimeMillis() + SHIMMER_PERIOD_MS;
+            }
+            leases.remove(callerId);
+            // The name of the one that is gone must not stay on the screen.
+            Lease other = lastLease();
+            String owner = !running.isEmpty() ? running.values().iterator().next().owner
+                    : other != null && other.until > SystemClock.uptimeMillis() ? other.owner : null;
+            if (owner != null) name(owner);
+            expireWhenIdle();
         });
+    }
+
+    private void name(String owner) {
+        currentOwner = owner;
+        if (service.blackScreen != null) service.blackScreen.setOwner(owner);
+        else if (view != null) view.setOwner(owner);
+    }
+
+    /** The lease that lasts longest, or null. */
+    private Lease lastLease() {
+        Lease last = null;
+        for (Lease l : leases.values()) {
+            if (last == null || l.until > last.until) last = l;
+        }
+        return last;
+    }
+
+    private void expireWhenIdle() {
+        if (!visible || !running.isEmpty()) return;
+        long until = Long.MAX_VALUE;
+        for (Lease l : leases.values()) until = Math.min(until, l.until);
+        if (leases.isEmpty()) until = 0L;
+        main.removeCallbacks(expireTask);
+        main.postDelayed(expireTask, Math.max(1L, until - SystemClock.uptimeMillis()));
+        if (view != null) view.postInvalidateOnAnimation();
+    }
+
+    /** The next lease is over: the indicator goes with the last one, before that only the name of its client. */
+    private void leaseOver() {
+        if (!visible || !running.isEmpty()) return;
+        long now = SystemClock.uptimeMillis();
+        leases.values().removeIf(l -> l.until <= now);
+        Lease other = lastLease();
+        if (other == null) {
+            beginFadeOut();
+            return;
+        }
+        if (leases.values().stream().noneMatch(l -> l.owner.equals(currentOwner))) name(other.owner);
+        expireWhenIdle();
+    }
+
+    /** Whether it is up, or about to be. */
+    boolean isShown() {
+        return shownHint;
     }
 
     /** Removes the overlay right away (pause, revoke, sensitive app, or the setting turned off). */
@@ -360,7 +482,7 @@ public final class AgentOverlay {
         shownHint = false;
         main.post(() -> {
             main.removeCallbacks(expireTask);
-            inFlight = false;
+            running.clear();
             passthroughDepth = 0;
             passthrough = false;
             detachNow();
@@ -389,7 +511,9 @@ public final class AgentOverlay {
         CountDownLatch latch = new CountDownLatch(1);
         main.post(() -> {
             apply.run();
-            latch.countDown();
+            // Android takes the window away with its next frame, which is late on a busy phone.
+            if (suppress && wasAttached[0]) view.postOnAnimation(() -> main.post(latch::countDown));
+            else latch.countDown();
         });
         try {
             if (latch.await(300, TimeUnit.MILLISECONDS) && suppress && wasAttached[0]) {
@@ -611,14 +735,49 @@ public final class AgentOverlay {
 
     // -------------------------------------------------------------- lifecycle
 
+    /**
+     * The owner's black screen came or went. It names the agent itself while it stands, and nothing is drawn
+     * here then: what glows over it would light the display it is there to keep dark.
+     */
+    void curtainChanged() {
+        BlackScreen screen = service.blackScreen;
+        boolean busy = visible && fadeOutAt == 0;
+        if (screen != null) {
+            screen.setOwner(busy ? currentOwner : null);
+            shownHint = false;
+            removeWindow();
+        } else if (busy && Prefs.showOverlayEnabled(service)) {
+            shownHint = true;
+            ensureAttached();
+            if (view == null) return;
+            view.resetForShow(SystemClock.uptimeMillis());
+            view.setOwner(currentOwner);
+            view.setVisibility(suppressed || passthrough ? View.INVISIBLE : View.VISIBLE);
+            view.postInvalidateOnAnimation();
+        } else {
+            detachNow();
+        }
+    }
+
     private void beginFadeOut() {
-        if (!visible || inFlight) return;
+        if (!visible || !running.isEmpty()) return;
+        if (service.blackScreen != null) {
+            detachNow();
+            return;
+        }
         fadeOutAt = SystemClock.uptimeMillis();
         main.removeCallbacks(detachTask);
         // The view detaches itself when the fade completes; this only fires if
         // frames stopped arriving (screen off, or hidden for a screenshot).
         main.postDelayed(detachTask, FADE_OUT_MS + 160L);
         if (view != null) view.postInvalidateOnAnimation();
+    }
+
+    /** The id Android would list the window of the light with, or -1 while there is none. */
+    int windowId() {
+        View v = view;
+        AccessibilityNodeInfo node = !attached || v == null ? null : v.createAccessibilityNodeInfo();
+        return node == null ? -1 : node.getWindowId();
     }
 
     private void ensureAttached() {
@@ -661,7 +820,17 @@ public final class AgentOverlay {
         visible = false;
         shownHint = false;
         fadeOutAt = 0L;
-        if (view != null) view.clearCursor();
+        leases.clear();
+        currentOwner = null;
+        if (service.blackScreen != null) service.blackScreen.setOwner(null);
+        removeWindow();
+    }
+
+    private void removeWindow() {
+        if (view != null) {
+            view.clearCursor();
+            main.removeCallbacks(view.nextPicture);
+        }
         if (!attached || view == null || wm == null) {
             attached = false;
             return;
@@ -837,6 +1006,11 @@ public final class AgentOverlay {
         private long enterAt;
         private float presence;
         private float energy;
+        /** How far the highlight has come, in laps, and how fast it goes: 0 at rest, 1 at full speed. */
+        private float lap;
+        private float pace;
+        /** The next picture when it is not for the next vsync. Only one is ever waited for. */
+        private final Runnable nextPicture = this::invalidate;
 
         // --- edge glow
         private Shader edgeRuntime;
@@ -974,6 +1148,8 @@ public final class AgentOverlay {
             enterAt = now;
             presence = 0f;
             energy = 0f;
+            lap = 0f;
+            pace = 0f;
             labelMode = LABEL_BOTTOM;
             labelLift = 0f;
             labelMoveAt = 0L;
@@ -1004,6 +1180,7 @@ public final class AgentOverlay {
             if (owner.equals(shownOwner)) return;
             shownOwner = owner;
             labelDirty = true;
+            postInvalidateOnAnimation();
         }
 
         // --------------------------------------------------- cursor input
@@ -1145,6 +1322,7 @@ public final class AgentOverlay {
             tgtX2 = x2;
             tgtY2 = y2;
             targetPending = true;
+            postInvalidateOnAnimation();
         }
 
         // ------------------------------------------------------- geometry
@@ -1152,21 +1330,33 @@ public final class AgentOverlay {
         @Override
         protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             super.onSizeChanged(w, h, oldw, oldh);
-            geometryDirty = true;
+            geometryChanged();
             // A rotation or resize: the old position means nothing on the new screen.
             if (oldw > 0 && oldh > 0 && (w != oldw || h != oldh)) clearCursor();
         }
 
         @Override
         public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-            geometryDirty = true;
+            geometryChanged();
             return super.onApplyWindowInsets(insets);
+        }
+
+        /** Half a turn keeps the size, another language the insets. */
+        @Override
+        protected void onConfigurationChanged(Configuration config) {
+            super.onConfigurationChanged(config);
+            geometryChanged();
         }
 
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
+            geometryChanged();
+        }
+
+        private void geometryChanged() {
             geometryDirty = true;
+            invalidate();
         }
 
         private void updateGeometry(int w, int h) {
@@ -1246,7 +1436,7 @@ public final class AgentOverlay {
             float rate = 60f;
             Display display = getDisplay();
             if (display != null && display.getRefreshRate() >= 30f) rate = display.getRefreshRate();
-            int stride = Math.max(1, Math.round(rate / HOLD_FPS));
+            int stride = Math.max(1, Math.round(rate / LIGHT_FPS));
             // Aim half a refresh short of the target vsync so the frame lands on it.
             idleFrameDelayMs = stride <= 1 ? 0L : Math.max(1L, (long) ((stride - 0.5f) * 1000f / rate));
         }
@@ -1359,6 +1549,7 @@ public final class AgentOverlay {
 
         @Override
         protected void onDraw(Canvas canvas) {
+            main.removeCallbacks(nextPicture);
             if (!visible || suppressed) return;
             int w = getWidth();
             int h = getHeight();
@@ -1387,24 +1578,37 @@ public final class AgentOverlay {
             }
             float alpha = smooth(presence);
 
-            boolean acting = inFlight || now < activeUntil;
+            boolean acting = !running.isEmpty() || now < activeUntil;
             float target = acting ? 1f : 0f;
             float tau = target > energy ? ENERGY_RISE_SEC : ENERGY_FALL_SEC;
             energy += (target - energy) * (1f - (float) Math.exp(-dt / tau));
             if (!acting && energy < 0.01f) energy = 0f;
 
-            float lap = ((now - shownAt) % SHIMMER_PERIOD_MS) / (float) SHIMMER_PERIOD_MS;
+            float before = smooth(pace);
+            float limit = running.isEmpty() ? clamp01((restAt - now) / (float) LIGHT_STOP_MS) : 1f;
+            pace = Math.min(limit, pace + dt * 1000f / LIGHT_START_MS);
+            lap = (lap + (before + smooth(pace)) / 2f * dt * 1000f / SHIMMER_PERIOD_MS) % 1f;
             float head = (headOrigin + lap * perimeter) % perimeter;
 
             drawEdge(canvas, w, h, alpha, head);
             boolean labelMoving = drawLabel(canvas, now, alpha);
             boolean cursorMoving = drawCursor(canvas, now, dt, alpha);
 
-            if (fadingOut || presence < 1f || labelMoving || cursorMoving || idleFrameDelayMs <= 0L) {
+            boolean lightMoving = acting || pace > 0f || energy > 0f;
+            if (fadingOut || presence < 1f || labelMoving || cursorMoving || lightMoving && idleFrameDelayMs <= 0L) {
                 postInvalidateOnAnimation();
+            } else if (lightMoving) {
+                main.postDelayed(nextPicture, idleFrameDelayMs);
             } else {
-                postInvalidateDelayed(idleFrameDelayMs);
+                lastFrameAt = 0L; // the time at rest is not the length of a frame
+                long at = nextChange();
+                if (at > now) main.postDelayed(nextPicture, at - now);
             }
+        }
+
+        /** When a picture in which nothing moves is out of date by the time alone, or 0: the cursor dims. */
+        private long nextChange() {
+            return curOn && curDim > IDLE_DIM_ALPHA ? busyUntil + IDLE_DIM_AFTER_MS + 1 : 0L;
         }
 
         // ------------------------------------------------------ edge glow

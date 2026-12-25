@@ -7,9 +7,12 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.graphics.PathMeasure;
 import android.graphics.Rect;
+import android.graphics.RectF;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.view.KeyEvent;
+import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.EditorInfo;
@@ -27,7 +30,12 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.RealObject;
+import org.robolectric.shadows.ShadowAccessibilityNodeInfo;
 import org.robolectric.shadows.ShadowAccessibilityService;
+import org.robolectric.shadows.ShadowViewConfiguration;
 import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
@@ -98,6 +106,92 @@ public class GesturesAndKeysTest {
         return pos;
     }
 
+    /** A field says where its characters are, as far as they are in it, but only when asked again: every line is 20 high. */
+    @Implements(AccessibilityNodeInfo.class)
+    public static final class Lines extends ShadowAccessibilityNodeInfo {
+        private static int asked;
+        @RealObject private AccessibilityNodeInfo field;
+
+        @Implementation protected boolean refreshWithExtraData(String key, Bundle args) {
+            field.getExtras().remove(key);
+            if (++asked % 2 == 1) return true;
+            int at = args.getInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX);
+            Rect b = new Rect();
+            field.getBoundsInScreen(b);
+            int top = b.top + 20 * (field.getText().toString().substring(0, at).split("\n", -1).length - 1);
+            field.getExtras().putParcelableArray(key, new RectF[] {top >= b.bottom ? null : new RectF(b.left, top, b.left + 8, top + 20)});
+            return true;
+        }
+    }
+
+    private static Node field(int left, int top, int right, int bottom, String text) {
+        return Node.of(APP, "android.widget.EditText", left, top, right, bottom).edit().click().text(text);
+    }
+
+    private static Node layout(int left, int right, int heightInAll, Node... in) {
+        Node n = Node.of(APP, "android.widget.FrameLayout", left, 0, right, 470).add(in);
+        n.info.setBoundsInParent(new Rect(0, 0, right - left, heightInAll));
+        return n;
+    }
+
+    /** Where the swipe of a phone_scroll began, on a page in which nothing says that it scrolls. */
+    private int swipedFrom(Node page, String direction) throws Exception {
+        return swipedFrom(page, direction, null);
+    }
+
+    private int swipedFrom(Node page, String direction, Rect cover) throws Exception {
+        a.clear();
+        if (cover != null) a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "Over it", cover, null);
+        a.app("Notes", page);
+        for (Object window : new Object[] {null, "example.canvas"}) {
+            List<ShadowAccessibilityService.GestureDispatch> sent = shadowOf(a.service).getGesturesDispatched();
+            sent.clear();
+            JSONObject r = runWithGestures("scroll", new JSONObject().put("direction", direction).put("return_tree", false).putOpt("window", window), 1, false);
+            assertEquals(r.toString(), "gesture_swipe", r.getString("method"));
+            GestureDescription.StrokeDescription s = sent.get(0).description().getStroke(0);
+            float[] from = pathEnd(s, false), to = pathEnd(s, true);
+            boolean across = direction.equals("left") || direction.equals("right");
+            assertEquals(across ? 235 : direction.equals("up") ? 131 : 338, from[1], 1);
+            assertEquals(across ? 235 : direction.equals("up") ? 338 : 131, to[1], 1);
+            if (!across) assertEquals(from[0], to[0], 0);
+            if (window != null) return Math.round(from[0]);
+        }
+        return -1;
+    }
+
+    /** A swipe that begins on a text field puts the cursor there, so it goes beside the field when nothing can be lost by that. */
+    @Test @Config(shadows = Lines.class) public void aSwipeKeepsOffATextFieldThatShowsAllOfItsText() throws Exception {
+        String note = "Milk\nBread\nTea", full = "Line\n".repeat(16) + "Line";
+        for (String text : new String[] {note, full, null}) {
+            for (String way : new String[] {"down", "up"}) {
+                assertEquals(way, 12, swipedFrom(layout(0, 320, 470, field(20, 100, 300, 440, text)), way));
+            }
+        }
+        assertEquals("the closest room there is", 32, swipedFrom(layout(0, 320, 470, layout(24, 296, 470, layout(40, 280, 470, field(40, 100, 280, 440, note)))), "down"));
+        Node mic = Node.of(APP, "ImageButton", 0, 300, 20, 360).click();
+        assertEquals("not on a button", 308, swipedFrom(layout(0, 320, 470, mic, field(20, 100, 300, 440, note)), "down"));
+        assertEquals("not under another window", 308, swipedFrom(layout(0, 320, 470, field(20, 100, 300, 440, note)), "down", new Rect(0, 300, 20, 400)));
+        assertEquals("inside what holds the field and may scroll", 28,
+                swipedFrom(layout(0, 320, 470, layout(20, 300, 470, layout(20, 300, 900, field(36, 100, 300, 440, note)))), "down"));
+    }
+
+    /** Where that is not sure the swipe goes down the middle, so that what can move moves. */
+    @Test @Config(shadows = Lines.class) public void aSwipeThatMayMoveSomethingGoesDownTheMiddle() throws Exception {
+        String note = "Milk\nBread\nTea", full = "Line\n".repeat(16) + "Line";
+        for (String longer : new String[] {full + "\nLine", full + "\n"}) {
+            assertEquals("the field scrolls", 160, swipedFrom(layout(0, 320, 470, field(20, 100, 300, 440, longer)), "down"));
+        }
+        assertEquals("no room", 160, swipedFrom(layout(0, 320, 470, field(4, 100, 316, 440, note)), "down"));
+        assertEquals("a tap there is a click", 160, swipedFrom(layout(0, 320, 470, field(20, 100, 300, 440, note)).click(), "down"));
+        assertEquals("the layout may scroll", 160,
+                swipedFrom(layout(0, 320, 470, layout(20, 300, 470, layout(20, 300, 900, field(20, 100, 300, 440, note)))), "down"));
+        assertEquals("no field there", 160, swipedFrom(layout(0, 320, 470, field(20, 100, 300, 200, note)), "down"));
+        assertEquals("across", 256, swipedFrom(layout(0, 320, 470, field(20, 100, 300, 440, note)), "right"));
+        Node web = field(20, 100, 300, 440, note);
+        web.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "textField");
+        assertEquals("a web page", 160, swipedFrom(layout(0, 320, 470, web), "down"));
+    }
+
     @Test public void doubleClickDispatchesTwoTimedStrokesAndRejectsLongClickConflict() throws Exception {
         Node btn = Node.of(APP, "Button", 40, 100, 140, 160).text("Photo").click();
         a.app("Gallery", Node.of(APP, "FrameLayout", 0, 0, 320, 470).add(btn));
@@ -131,6 +225,31 @@ public class GesturesAndKeysTest {
         assertEquals(130f, pathEnd(s1, false)[1], 0.5f);
         assertEquals(90f, pathEnd(s2, false)[0], 0.5f);
         assertEquals(130f, pathEnd(s2, false)[1], 0.5f);
+    }
+
+    /** Each end has its own node_id, and the answer says which of the two was ambiguous. */
+    @Test public void anAmbiguousEndOfADragNamesTheArgumentThatHelps() throws Exception {
+        a.app("List", Node.of(APP, "RecyclerView", 0, 0, 320, 470)
+                .add(Node.of(APP, "ImageView", 280, 40, 320, 100).click().desc("Reorder"))
+                .add(Node.of(APP, "ImageView", 280, 140, 320, 200).click().desc("Reorder"))
+                .add(Node.of(APP, "TextView", 20, 300, 280, 360).text("Trash")));
+        JSONObject p = new JSONObject().put("from", new JSONObject().put("desc", "Reorder"))
+                .put("to", new JSONObject().put("desc", "Reorder")).put("return_tree", false);
+        for (String end : new String[] {"from", "to"}) {
+            JSONObject r = rpc.dispatch("drag", new JSONObject(p.toString()), SystemClock.uptimeMillis() + 5000, "test", 0);
+            assertEquals(r.toString(), "ambiguous_selector", r.getString("error_code"));
+            assertTrue(r.toString(), r.getString("hint").contains("(" + end + ")") && r.getString("hint").contains(" " + end + "_node_id "));
+            p.remove(end);
+            p.put(end + "_node_id", r.getJSONArray("candidates").getJSONObject("from".equals(end) ? 0 : 1).getInt("node_id"));
+        }
+        JSONObject sent = runWithGestures("drag", p, 2, false);
+        assertEquals(sent.toString(), "sent", sent.getString("outcome"));
+        assertEquals("70 170", sent.getInt("y1") + " " + sent.getInt("y2"));
+        // Only what is ambiguous gets that hint, and a click keeps the general one.
+        JSONObject none = rpc.dispatch("drag", new JSONObject().put("from", "Nothing").put("to", "Trash").put("settle", "none"), SystemClock.uptimeMillis() + 5000, "test", 0);
+        assertEquals("no_match", none.getString("error_code"));
+        assertFalse(none.toString(), none.optString("hint").contains("_node_id"));
+        assertFalse(rpc.dispatch("click", new JSONObject().put("desc", "Reorder").put("settle", "none"), SystemClock.uptimeMillis() + 5000, "test", 0).has("hint"));
     }
 
     @Test public void dragImmediateAndLongPressContinuedStroke() throws Exception {
@@ -170,11 +289,19 @@ public class GesturesAndKeysTest {
         GestureDescription.StrokeDescription hold = list.get(0).description().getStroke(0);
         GestureDescription.StrokeDescription move = list.get(1).description().getStroke(0);
         assertTrue(hold.willContinue());
-        assertEquals(500L, hold.getDuration());
+        assertEquals("the phone's long press and 300 ms", 800L, hold.getDuration());
+        assertEquals(800, longDrag.getInt("hold_ms"));
         assertFalse(move.willContinue());
         assertEquals(500L, move.getDuration());
-        assertEquals(150f, pathEnd(move, false)[0], 0.5f);
-        assertEquals(70f, pathEnd(move, false)[1], 0.5f);
+        // Android rounds to whole pixels and ends a stroke with its last movement: only a
+        // hold that reaches the next pixel at the end lasts as long as it should.
+        assertArrayEquals(new float[] {150f, 70f}, pathEnd(hold, false), 0f);
+        float[] held = pathEnd(hold, true);
+        assertEquals(150f, held[0], 0f);
+        assertEquals(71, Math.round(held[1]));
+        assertEquals("98 % of the time on the first pixel", 70.51f, held[1], 0.005f);
+        assertArrayEquals("the move starts exactly where the hold ends",
+                pathEnd(hold, true), pathEnd(move, false), 0f);
         assertEquals(150f, pathEnd(move, true)[0], 0.5f);
         assertEquals(250f, pathEnd(move, true)[1], 0.5f);
 
@@ -185,6 +312,83 @@ public class GesturesAndKeysTest {
                 .put("hold_ms", 400).put("return_tree", false), 1, true);
         assertEquals("unknown", cancelled.getString("outcome"));
         assertEquals("gesture_cancelled", cancelled.getString("error_code"));
+    }
+
+    private static JSONObject bent(int x1, int y1, int x2, int y2, String via) throws Exception {
+        return new JSONObject().put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2)
+                .put("via", new org.json.JSONArray(via)).put("return_tree", false);
+    }
+
+    @Test public void aDragCanGoOverPointsOnItsWay() throws Exception {
+        a.app("Canvas", Node.of(APP, "View", 0, 0, 320, 470));
+        List<ShadowAccessibilityService.GestureDispatch> list = shadowOf(a.service).getGesturesDispatched();
+
+        // A square in one stroke that ends where it began; a point named twice is one.
+        JSONObject r = runWithGestures("drag", bent(50, 70, 50, 70, "[{x:250,y:70},{x:250,y:70},{x:250,y:270},{x:50,y:270}]")
+                .put("hold_ms", 0), 1, false);
+        assertEquals(r.toString(), "sent", r.getString("outcome"));
+        assertEquals("a finger that takes its time", 800, r.getInt("duration_ms"));
+        GestureDescription.StrokeDescription s = list.get(0).description().getStroke(0);
+        assertEquals(800L, s.getDuration());
+        PathMeasure way = new PathMeasure(s.getPath(), false);
+        assertEquals(800f, way.getLength(), 1f);
+        float[] at = new float[2];
+        for (float[] corner : new float[][] {{0, 50, 70}, {200, 250, 70}, {400, 250, 270}, {600, 50, 270}, {800, 50, 70}}) {
+            way.getPosTan(corner[0], at, null);
+            assertEquals(corner[1], at[0], 1f);
+            assertEquals(corner[2], at[1], 1f);
+        }
+        assertFalse("one line, as Android wants it", way.nextContour());
+
+        // After a hold the finger creeps to the first point, not to the end.
+        list.clear();
+        r = runWithGestures("drag", bent(50, 70, 250, 70, "[{x:50,y:270}]").put("hold_ms", 100).put("duration_ms", 300), 2, false);
+        assertEquals(r.toString(), 300, r.getInt("duration_ms"));
+        float[] held = pathEnd(list.get(0).description().getStroke(0), true);
+        assertEquals(50f, held[0], 0f);
+        assertEquals(70.51f, held[1], 0.005f);
+        assertArrayEquals(held, pathEnd(list.get(1).description().getStroke(0), false), 0f);
+        assertArrayEquals(new float[] {250f, 70f}, pathEnd(list.get(1).description().getStroke(0), true), 0.5f);
+
+        list.clear();
+        String[][] wrong = {{"[]", "invalid_args"}, {"[{x:1}]", "invalid_args"}, {"[[1,2]]", "invalid_args"},
+                {"[{x:50,y:70}]", "invalid_args"}, {"[{x:50,y:4000}]", "out_of_bounds"}, {"[{x:-1,y:5}]", "out_of_bounds"}};
+        for (String[] w : wrong) {
+            r = rpc.dispatch("drag", bent(50, 70, 50, 70, w[0]), SystemClock.uptimeMillis() + 5000, "test", 0);
+            assertEquals(w[0] + " " + r, w[1], r.optString("error_code"));
+            assertEquals("not_sent", r.getString("outcome"));
+        }
+        JSONObject half = bent(50, 70, 50, 70, "[{x:60,y:90}]").put("to", "Canvas");
+        half.remove("x2");
+        half.remove("y2");
+        assertEquals("invalid_args", rpc.dispatch("drag", half, SystemClock.uptimeMillis() + 5000, "test", 0).getString("error_code"));
+        assertTrue(list.isEmpty());
+    }
+
+    /** A phone whose owner chose a touch and hold delay of one second. */
+    @Implements(ViewConfiguration.class)
+    public static class SlowTouch extends ShadowViewConfiguration {
+        @Implementation
+        protected static int getLongPressTimeout() {
+            return 1000;
+        }
+    }
+
+    @Test @Config(shadows = SlowTouch.class) public void longPressesOutlastThePhonesOwnDelay() throws Exception {
+        a.app("Canvas", Node.of(APP, "View", 0, 0, 320, 470));
+        assertEquals(1300L, firstStroke("drag", new JSONObject().put("x1", 50).put("y1", 70).put("x2", 250).put("y2", 70), 2));
+        assertEquals("a hold the caller chose stays", 600L, firstStroke("drag", new JSONObject()
+                .put("x1", 50).put("y1", 70).put("x2", 250).put("y2", 70).put("hold_ms", 600), 2));
+        assertEquals(1200L, firstStroke("click", new JSONObject().put("x", 50).put("y", 70).put("long_click", true), 1));
+        assertEquals("a tap is no long press", 80L, firstStroke("click", new JSONObject().put("x", 50).put("y", 70), 1));
+    }
+
+    /** How long the finger stays down in the first dispatch of an input. */
+    private long firstStroke(String action, JSONObject params, int dispatches) throws Exception {
+        shadowOf(a.service).getGesturesDispatched().clear();
+        JSONObject out = runWithGestures(action, params.put("return_tree", false), dispatches, false);
+        assertEquals(out.toString(), "sent", out.getString("outcome"));
+        return shadowOf(a.service).getGesturesDispatched().get(0).description().getStroke(0).getDuration();
     }
 
     @Test public void dragRejectsInvalidInputsAndProtectedScreens() throws Exception {
@@ -259,8 +463,83 @@ public class GesturesAndKeysTest {
         assertEquals("no_pinch_area", corner.getString("error_code"));
     }
 
+    /**
+     * The one stroke after a hold that does not move on: from another pixel than the hold ended on, which Android
+     * answers by cancelling the touch. From the same pixel it would be a lift, and press what is there.
+     */
+    static void assertHoldCancelled(ShadowAccessibilityService shadow, float x1, float y1) {
+        List<ShadowAccessibilityService.GestureDispatch> list = shadow.getGesturesDispatched();
+        assertEquals("the hold and what ends it", 2, list.size());
+        float[] held = pathEnd(list.get(0).description().getStroke(0), true);
+        GestureDescription.StrokeDescription end = list.get(1).description().getStroke(0);
+        assertFalse(end.willContinue());
+        assertArrayEquals("does not move", new float[] {x1, y1}, pathEnd(end, false), 0f);
+        assertArrayEquals("does not move", new float[] {x1, y1}, pathEnd(end, true), 0f);
+        assertTrue("another pixel", Math.round(held[0]) != Math.round(x1) || Math.round(held[1]) != Math.round(y1));
+    }
+
+    /** A drag whose dispatches are confirmed late, each by this much on top of its own length. */
+    private JSONObject lateDrag(long lateMs) throws Exception {
+        a.app("Canvas", Node.of(APP, "View", 0, 0, 320, 470));
+        FutureTask<JSONObject> task = new FutureTask<>(() -> rpc.dispatch("drag", new JSONObject()
+                .put("x1", 50).put("y1", 70).put("x2", 50).put("y2", 250).put("hold_ms", 100).put("duration_ms", 100)
+                .put("return_tree", false), SystemClock.uptimeMillis() + 15000, "test", 0));
+        new Thread(task).start();
+        ShadowAccessibilityService shadow = shadowOf(a.service);
+        for (int i = 0; i < 2 && !task.isDone(); i++) {
+            long end = System.currentTimeMillis() + 5000;
+            while (shadow.getGesturesDispatched().size() <= i && System.currentTimeMillis() < end) Thread.sleep(2);
+            Thread.sleep(100 + lateMs);
+            ShadowAccessibilityService.GestureDispatch d = shadow.getGesturesDispatched().get(i);
+            d.callback().onCompleted(d.description());
+        }
+        return task.get(12, TimeUnit.SECONDS);
+    }
+
+    @Test public void aDragHasTimeForBothConfirmationsOfASlowPhone() throws Exception {
+        assertEquals("sent", lateDrag(1700).getString("outcome"));
+        assertEquals(2, shadowOf(a.service).getGesturesDispatched().size());
+    }
+
+    @Test public void aDragWhoseDestinationIsCoveredDuringTheHoldLeavesNoFingerDown() throws Exception {
+        a.app("Canvas", Node.of(APP, "View", 0, 0, 320, 470));
+        FutureTask<JSONObject> task = new FutureTask<>(() -> rpc.dispatch("drag", new JSONObject()
+                .put("x1", 50).put("y1", 70).put("x2", 50).put("y2", 250).put("return_tree", false),
+                SystemClock.uptimeMillis() + 5000, "test", 0));
+        new Thread(task).start();
+        ShadowAccessibilityService shadow = shadowOf(a.service);
+        long end = System.currentTimeMillis() + 4000;
+        while (shadow.getGesturesDispatched().isEmpty() && System.currentTimeMillis() < end) Thread.sleep(5);
+        a.clear();
+        a.window(AccessibilityWindowInfo.TYPE_SYSTEM, "Volume", new Rect(0, 200, 320, 300), null);
+        a.app("Canvas", Node.of(APP, "View", 0, 0, 320, 470));
+        ShadowAccessibilityService.GestureDispatch hold = shadow.getGesturesDispatched().get(0);
+        hold.callback().onCompleted(hold.description());
+        JSONObject res = task.get(5, TimeUnit.SECONDS);
+        assertEquals(res.toString(), "unknown", res.getString("outcome"));
+        assertEquals(res.toString(), "obscured", res.getString("error_code"));
+        assertHoldCancelled(shadow, 50, 70);
+    }
+
+    /** Android has ended the touch itself: there is nothing left to cancel. */
+    @Test public void aDragThatAndroidCancelledIsLeftAlone() throws Exception {
+        a.app("Canvas", Node.of(APP, "View", 0, 0, 320, 470));
+        FutureTask<JSONObject> task = new FutureTask<>(() -> rpc.dispatch("drag", new JSONObject()
+                .put("x1", 50).put("y1", 70).put("x2", 50).put("y2", 250).put("return_tree", false),
+                SystemClock.uptimeMillis() + 5000, "test", 0));
+        new Thread(task).start();
+        ShadowAccessibilityService shadow = shadowOf(a.service);
+        long end = System.currentTimeMillis() + 4000;
+        while (shadow.getGesturesDispatched().isEmpty() && System.currentTimeMillis() < end) Thread.sleep(5);
+        ShadowAccessibilityService.GestureDispatch hold = shadow.getGesturesDispatched().get(0);
+        hold.callback().onCancelled(hold.description());
+        assertEquals("unknown", task.get(5, TimeUnit.SECONDS).getString("outcome"));
+        assertEquals(1, shadow.getGesturesDispatched().size());
+    }
+
     @Test public void dragStopsBeforeMoveWhenPausedOrProtectedDuringHold() throws Exception {
-        for (boolean pauseCase : new boolean[] {true, false}) {
+        for (int scenario = 0; scenario < 3; scenario++) {
+            boolean pauseCase = scenario != 0;
             TestApp.prefs().edit().putBoolean(Prefs.KEY_PAUSED, false).commit();
             a.clear().app("Canvas", Node.of(APP, "View", 0, 0, 320, 470));
             shadowOf(a.service).getGesturesDispatched().clear();
@@ -278,7 +557,8 @@ public class GesturesAndKeysTest {
             }
             assertEquals(1, shadow.getGesturesDispatched().size());
             if (pauseCase) {
-                TestApp.prefs().edit().putBoolean(Prefs.KEY_PAUSED, true).commit();
+                InputPauseGuard.setPaused(a.service, true);
+                if (scenario == 2) InputPauseGuard.setPaused(a.service, false);
             } else {
                 a.clear().app("Vault", Node.of("com.x8bit.bitwarden", "View", 0, 0, 320, 470));
             }
@@ -288,8 +568,8 @@ public class GesturesAndKeysTest {
             JSONObject res = task.get(5, TimeUnit.SECONDS);
             assertEquals(res.toString(), "unknown", res.getString("outcome"));
             assertEquals(pauseCase ? "paused" : "blocked_app", res.getString("error_code"));
-            // Second (move) stroke must NOT be dispatched.
-            assertEquals(1, shadow.getGesturesDispatched().size());
+            // The second (move) stroke must NOT be dispatched, and the finger must not stay down.
+            assertHoldCancelled(shadow, 50, 70);
         }
     }
 
@@ -344,7 +624,8 @@ public class GesturesAndKeysTest {
             shadowOf(this).setRootInActiveWindow(before.service.getRootInActiveWindow());
 
             A11y after = new A11y();
-            after.app("After", Node.of(afterPkg, "View", 0, 0, 320, 470));
+            // Android gives no two windows the same id.
+            shadowOf(after.app("After", Node.of(afterPkg, "View", 0, 0, 320, 470))).setId(99);
             afterWindows = after.service.getWindows();
             afterRoot = after.service.getRootInActiveWindow();
         }
@@ -387,6 +668,15 @@ public class GesturesAndKeysTest {
                 .put("coord_space", "screenshot").put("screenshot_id", shotA.id)
                 .put("return_tree", false), 1, false);
         assertEquals(clickA.toString(), "sent", clickA.getString("outcome"));
+
+        // The other id of a screenshot is for its file.
+        JSONObject file = rpc.dispatch("click", new JSONObject()
+                .put(RpcDispatcher.PARAM_CALLER_ID, "clientA")
+                .put("x", 100).put("y", 100)
+                .put("coord_space", "screenshot").put("screenshot_id", "file_pbWIe3ELMiLihMAgZN")
+                .put("return_tree", false), SystemClock.uptimeMillis() + 5000, "test", 0);
+        assertEquals(file.toString(), "not_sent invalid_args", file.getString("outcome") + " " + file.getString("error_code"));
+        assertTrue(file.toString(), file.getString("error").contains("file_id"));
 
         // Switching foreground app invalidates Client A's screenshot.
         a.clear().app("AppTwo", Node.of("com.app.two", "View", 0, 0, 320, 470));
@@ -432,6 +722,80 @@ public class GesturesAndKeysTest {
                 assertEquals(bs.toString(), half[1], bs.getString("error_code"));
                 assertEquals(0, conn.events.size());
             }
+        }
+    }
+
+    /** Selected text opens a little window with Cut and Copy over its own app, and the keys are for the text. */
+    @Test @Config(sdk = {33, 35}) public void keysReachTheTextBelowTheToolbarOfItsSelection() throws Exception {
+        Node[] over = {Node.of(APP, "View", 40, 60, 280, 100).add(Node.of(APP, "Button", 40, 60, 120, 100).click().text("Cut")),
+                Node.of(APP, "View", 40, 60, 280, 100).add(Node.of(APP, "EditText", 40, 60, 120, 100).edit().click().text("Find")),
+                Node.of(APP, "View", 0, 0, 320, 290).add(Node.of(APP, "Button", 40, 60, 120, 100).click().text("Another page")),
+                Node.of(null, "View", 40, 60, 280, 100).add(Node.of(null, "Button", 40, 60, 120, 100).click().text("Cut")),
+                Node.of(APP, "Canvas", 40, 60, 280, 100)};
+        for (int i = 0; i < over.length; i++) {
+            KeyConnection conn = new KeyConnection();
+            Rect place = new Rect();
+            over[i].info.getBoundsInScreen(place);
+            a.clear().window(AccessibilityWindowInfo.TYPE_INPUT_METHOD, "Keyboard",
+                    new Rect(0, 300, 320, 470), Node.of("ime", "Keyboard", 0, 300, 320, 470));
+            a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "Popup", place, over[i]);
+            Node note = Node.of(APP, "Canvas", 0, 0, 320, 300);
+            a.app("Note", note);
+            ReflectionHelpers.callInstanceMethod(note.info, "setSealed",
+                    ReflectionHelpers.ClassParameter.from(boolean.class, true));
+            bindEditor(APP, InputType.TYPE_CLASS_TEXT, conn);
+            JSONObject r = rpc.dispatch("key", new JSONObject().put("key", "backspace").put("return_tree", false),
+                    SystemClock.uptimeMillis() + 5000, "test", 0);
+            assertEquals(i + " " + r, i == 0 ? "sent" : "not_sent", r.getString("outcome"));
+            assertEquals(i == 0 ? 2 : 0, conn.events.size());
+        }
+    }
+
+    /** Ctrl+Z and Ctrl+Shift+Z, which text fields, browsers and editors in web pages know. */
+    @Test @Config(sdk = {33, 35}) public void undoAndRedoAreKeysWithCtrl() throws Exception {
+        for (String key : new String[] {"undo", "redo", "backspace"}) {
+            KeyConnection conn = new KeyConnection();
+            a.clear().window(AccessibilityWindowInfo.TYPE_INPUT_METHOD, "Keyboard",
+                    new Rect(0, 300, 320, 470), Node.of("ime", "Keyboard", 0, 300, 320, 470));
+            Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("hello");
+            a.app("Editor", field);
+            ReflectionHelpers.callInstanceMethod(field.info, "setSealed",
+                    ReflectionHelpers.ClassParameter.from(boolean.class, true));
+            bindEditor(APP, InputType.TYPE_CLASS_TEXT, conn);
+            JSONObject r = rpc.dispatch("key", new JSONObject().put("key", key).put("repeat", 2).put("return_tree", false),
+                    SystemClock.uptimeMillis() + 5000, "test", 0);
+            assertEquals(r.toString(), "sent 2", r.getString("outcome") + " " + r.optInt("sent_count"));
+            assertEquals(4, conn.events.size());
+            for (KeyEvent e : conn.events) {
+                assertEquals(key.equals("backspace") ? KeyEvent.KEYCODE_DEL : KeyEvent.KEYCODE_Z, e.getKeyCode());
+                assertEquals(key, !key.equals("backspace"), e.isCtrlPressed());
+                assertEquals(key, key.equals("redo"), e.isShiftPressed());
+            }
+        }
+    }
+
+    public static class PauseDuringLookup extends PhoneAccessibilityService {
+        @Override public AccessibilityNodeInfo findFocus(int focus) {
+            InputPauseGuard.setPaused(this, true);
+            InputPauseGuard.setPaused(this, false);
+            return null;
+        }
+    }
+
+    @Test @Config(sdk = 35) public void pauseDuringLookupStopsFirstDpadAndLock() throws Exception {
+        PauseDuringLookup service = Robolectric.buildService(PauseDuringLookup.class).create().get();
+        InputPauseGuard.begin(service);
+        try {
+            BridgeException key = assertThrows(BridgeException.class, () ->
+                    service.pressKey(new JSONObject().put("key", "dpad_down"), SystemClock.uptimeMillis() + 5000));
+            assertEquals("paused", key.code);
+            assertEquals("not_sent", key.outcome);
+            BridgeException lock = assertThrows(BridgeException.class, () ->
+                    service.performGlobal(new JSONObject().put("action", "lock")));
+            assertEquals("paused", lock.code);
+            assertTrue(shadowOf(service).getGlobalActionsPerformed().isEmpty());
+        } finally {
+            InputPauseGuard.end();
         }
     }
 
@@ -488,6 +852,21 @@ public class GesturesAndKeysTest {
         assertEquals("global_dpad", dpad.getString("method"));
         assertTrue(shadowOf(a.service).getGlobalActionsPerformed()
                 .contains(AccessibilityService.GLOBAL_ACTION_DPAD_DOWN));
+    }
+
+    /** A web page's field gets the focus with its text, but no keyboard: the refusal names what is missing. */
+    @Test @Config(sdk = 33) public void aKeyForAFieldWithoutKeyboardSaysToClickIt() throws Exception {
+        Node field = Node.of(APP, "EditText", 0, 0, 320, 100).text("alpha").edit().focus();
+        a.clear().app("List", field);
+        ReflectionHelpers.callInstanceMethod(field.info, "setSealed", ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        ReflectionHelpers.setField(a.service, "currentEditor", null);
+        for (String key : new String[] {"enter", "backspace"}) {
+            JSONObject r = rpc.dispatch("key", new JSONObject().put("key", key).put("return_tree", false),
+                    SystemClock.uptimeMillis() + 5000, "test", 0);
+            assertEquals(r.toString(), "no_focused_field", r.optString("error_code"));
+            assertTrue(r.toString(), r.getString("hint").startsWith("The field has the focus, but its keyboard is closed: click the field"));
+            assertEquals(r.toString(), "enter".equals(key), r.getString("hint").contains("submit:true"));
+        }
     }
 
     @Test @Config(sdk = 33) public void pressKeyBlocksPasswordAndProtectedApps() throws Exception {

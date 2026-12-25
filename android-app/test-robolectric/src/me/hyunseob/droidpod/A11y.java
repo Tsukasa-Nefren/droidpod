@@ -7,6 +7,7 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.robolectric.Robolectric;
@@ -18,19 +19,37 @@ import org.robolectric.util.ReflectionHelpers;
  * so it has no overlay and starts nothing.
  */
 final class A11y {
-    final PhoneAccessibilityService service =
-            Robolectric.buildService(PhoneAccessibilityService.class).create().get();
+    final PhoneAccessibilityService service;
     private final List<AccessibilityWindowInfo> windows = new ArrayList<>();
     private int nextWindowId = 1;
 
+    A11y() {
+        this(PhoneAccessibilityService.class);
+    }
+
+    A11y(Class<? extends PhoneAccessibilityService> type) {
+        service = Robolectric.buildService(type).create().get();
+    }
+
     /** Puts back what the service keeps in static fields. */
     static void reset() {
+        ToastLog.clear();
+        ReflectionHelpers.<List<?>>getStaticField(PageBars.class, "known").clear();
+        ReflectionHelpers.<Map<?, ?>>getStaticField(NodeBlocks.class, "SINGLY").clear();
+        ReflectionHelpers.<List<?>>getStaticField(PageBars.class, "known").clear();
+        ReflectionHelpers.<Map<?, ?>>getStaticField(WebScroll.class, "told").clear();
         ReflectionHelpers.setStaticField(PhoneAccessibilityService.class, "instance", null);
         ReflectionHelpers.setStaticField(PhoneAccessibilityService.class, "lastPackage", "");
         ReflectionHelpers.setStaticField(PhoneAccessibilityService.class, "guardOn", false);
         ReflectionHelpers.setStaticField(PhoneAccessibilityService.class, "guardedApps", SensitiveApps.of(""));
         ReflectionHelpers.setStaticField(PhoneAccessibilityService.class, "hiddenTexts", Collections.<String>emptySet());
+        ReflectionHelpers.setStaticField(PhoneAccessibilityService.class, "shadeRows", null);
         ReflectionHelpers.setStaticField(NotificationBridgeService.class, "protectedTexts", Collections.<String>emptySet());
+        ReflectionHelpers.setStaticField(NotificationBridgeService.class, "known", GuardRows.Known.NOTHING);
+        ReflectionHelpers.<Map<?, ?>>getStaticField(NotificationBridgeService.class, "shownByKey").clear();
+        ReflectionHelpers.<Map<?, ?>>getStaticField(RecentToasts.class, "until").clear();
+        ReflectionHelpers.setStaticField(RecentToasts.class, "quotedUntil", 0L);
+        ReflectionHelpers.<Map<?, ?>>getStaticField(InputPauseGuard.class, "inputs").clear();
     }
 
     /** Takes every window off the screen. */

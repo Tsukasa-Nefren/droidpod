@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
+	"math"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -23,15 +27,20 @@ func init() {
 	errorHints["approval_denied"] = "The user declined this request. Do not retry it unless the user asks."
 	errorHints["script_not_found"] = "Use phone_scripts with action \"list\" to see the saved scripts."
 	errorHints["script_timeout"] = "The script hit its time limit. Inputs it sent may have landed: check the screen before running it again."
-	errorHints["script_action_limit"] = "The script sent as many inputs as it may. Split the work into several runs."
+	errorHints["script_interrupted"] = "The script was interrupted. Check the phone before resuming and wait for the owner to ask."
 	errorHints["script_syntax_error"] = "Nothing ran. Fix the JavaScript syntax error and retry (ES5.1+, no async; see droidpod://script-api)."
-	errorHints["script_error"] = "The script threw an error. Check error, logs and failed_call (see droidpod://script-api)."
+	errorHints["script_error"] = "The script threw an error. Check error, line, logs and failed_call (see droidpod://script-api)."
 	errorHints["revoked"] = "The user revoked this connection's access on the phone. Stop; do not retry."
 	errorHints["script_changed"] = "The saved script changed after the request was made. Read it again with phone_scripts get, then retry."
 	errorHints["output_too_large"] = "Return less data from the script, or split it into several runs."
 }
 
-const scriptsOffHint = "Nothing ran, and no approval can be requested while scripting is off. Only the user can change the script policy in the DroidPod app. Do not retry until they say they did."
+// Variables, because useAppName changes the name in them.
+var (
+	scriptsOffHint  = "Nothing ran, and no approval can be requested while scripting is off. Only the user can change the script policy in the DroidPod app. Do not retry until they say they did."
+	scriptsOffNeeds = "the user changing the script policy from off in the DroidPod app"
+	scriptsOffAsk   = "Nothing ran. Ask the user to change the script policy in the DroidPod app."
+)
 
 // scriptsOffResult answers any run, save or delete while the policy is off.
 // Off is strict: no approval is filed, and an earlier one-time approval does
@@ -43,7 +52,7 @@ func (a *App) scriptsOffResult(id any) map[string]any {
 		"error":               "scripting is switched off on this phone",
 		"current_policy":      scriptPolicyOff,
 		"effective_policy":    scriptPolicyOff,
-		"required_permission": "the user changing the script policy from off in the DroidPod app",
+		"required_permission": scriptsOffNeeds,
 		"hint":                scriptsOffHint,
 	})
 }
@@ -69,26 +78,105 @@ func optString(args map[string]any, key string) string {
 	return strings.TrimSpace(s)
 }
 
-// scriptTimeout reads timeout_ms.
-func scriptTimeout(args map[string]any) time.Duration {
-	switch v := args["timeout_ms"].(type) {
-	case float64:
-		return time.Duration(v) * time.Millisecond
-	case int:
-		return time.Duration(v) * time.Millisecond
-	case int64:
-		return time.Duration(v) * time.Millisecond
+const maxScriptTimeoutMS = math.MaxInt64 / int64(time.Millisecond)
+
+// Zero means the caller omitted the deadline. Validate before converting
+// milliseconds so a large number cannot wrap into an unlimited run.
+func scriptTimeout(args map[string]any) (time.Duration, string) {
+	if _, present := args["timeout_ms"]; !present {
+		return 0, ""
 	}
-	return 0
+	ms, ok := wholeNumber(args["timeout_ms"])
+	if !ok || ms < 1 || ms > float64(maxScriptTimeoutMS) {
+		return 0, "timeout_ms must be a positive whole number of milliseconds within the duration range."
+	}
+	return time.Duration(ms) * time.Millisecond, ""
 }
 
 func scriptArgs(args map[string]any) (map[string]any, bool) {
 	raw, has := args["args"]
-	if !has || raw == nil {
+	if !has {
 		return map[string]any{}, true
 	}
 	m, ok := raw.(map[string]any)
-	return m, ok
+	if !ok || m == nil {
+		return nil, false
+	}
+	// Keep the same JSON number semantics for the JS global and approval
+	// digest as before decodeMCP began preserving option number literals.
+	data, err := json.Marshal(m)
+	if err != nil {
+		return nil, false
+	}
+	var argsObject map[string]any
+	if json.Unmarshal(data, &argsObject) != nil {
+		return nil, false
+	}
+	return argsObject, true
+}
+
+type rawMessageKey struct{}
+
+// withRawMessage keeps the text of the message a tool call came in: decoded
+// into maps, it has lost the order of the keys in a script's args.
+func withRawMessage(ctx context.Context, raw json.RawMessage) context.Context {
+	return context.WithValue(ctx, rawMessageKey{}, raw)
+}
+
+// asWritten is args (JSON with sorted keys) with the keys in the order the call
+// has them: a script goes through them in that order. Whatever else it would
+// change, it returns args: that is what the owner's approval is bound to.
+func asWritten(ctx context.Context, args []byte) []byte {
+	raw, _ := ctx.Value(rawMessageKey{}).(json.RawMessage)
+	for _, k := range []string{"params", "arguments", "args"} {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(raw, &m) != nil {
+			return args
+		}
+		raw = m[k]
+	}
+	var b bytes.Buffer
+	if copyJSON(&b, json.NewDecoder(bytes.NewReader(raw))) != nil {
+		return args
+	}
+	var written, want any
+	if json.Unmarshal(b.Bytes(), &written) != nil || json.Unmarshal(args, &want) != nil || !reflect.DeepEqual(written, want) {
+		return args
+	}
+	return b.Bytes()
+}
+
+// copyJSON writes the next value of dec to b, with numbers as float64 like everywhere else.
+func copyJSON(b *bytes.Buffer, dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	open, nested := tok.(json.Delim)
+	if !nested {
+		b.Write(compactJSON(tok))
+		return nil
+	}
+	b.WriteString(open.String())
+	for i := 0; dec.More(); i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		if open == '{' {
+			if err := copyJSON(b, dec); err != nil { // the key
+				return err
+			}
+			b.WriteByte(':')
+		}
+		if err := copyJSON(b, dec); err != nil {
+			return err
+		}
+	}
+	end, err := dec.Token()
+	if err == nil {
+		b.WriteString(end.(json.Delim).String())
+	}
+	return err
 }
 
 // handleScriptTool answers phone_script, phone_run_script and phone_scripts.
@@ -143,7 +231,7 @@ func (a *App) blockedScript(id any, code, msg, required string, req approvalRequ
 		m["temp_policy_until"] = pol.TempPolicyUntil
 	}
 	if req.ClientID == "" {
-		m["hint"] = "Nothing ran. Ask the user to change the script policy in the DroidPod app."
+		m["hint"] = scriptsOffAsk
 		return scriptToolResult(id, m)
 	}
 	if pol.EffectivePolicy == scriptPolicyOff {
@@ -219,7 +307,8 @@ func (a *App) toolScript(ctx context.Context, id any, args map[string]any, calle
 	}
 	// The one-time approval is used only once the screen is ours: a busy
 	// answer leaves it for the retry.
-	return a.execScript(ctx, id, "", code, sargs, scriptTimeout(args), caller, hasCaller, control, scopeFromArgs(args), args["window"], func() map[string]any {
+	timeout, _ := scriptTimeout(args) // validated before dispatch
+	return a.execScript(ctx, id, "", code, sargs, timeout, caller, hasCaller, control, scopeFromArgs(args), args["window"], func() map[string]any {
 		if needApproval && !a.consumeApproval(approvalID, req) {
 			return blocked()
 		}
@@ -262,7 +351,8 @@ func (a *App) toolRunScript(ctx context.Context, id any, args map[string]any, ca
 	if code != "" && !(hasCaller && a.approvalUsable(approvalID, req)) {
 		return a.blockedScript(id, code, msg, required, req, approvalID)
 	}
-	return a.execScript(ctx, id, name, saved.Code, sargs, scriptTimeout(args), caller, hasCaller, control, scopeFromArgs(args), args["window"], func() map[string]any {
+	timeout, _ := scriptTimeout(args) // validated before dispatch
+	return a.execScript(ctx, id, name, saved.Code, sargs, timeout, caller, hasCaller, control, scopeFromArgs(args), args["window"], func() map[string]any {
 		// Only once the screen is ours: a busy answer neither uses the
 		// one-time approval nor counts as a run.
 		if code != "" && !a.consumeApproval(approvalID, req) {
@@ -278,7 +368,7 @@ func (a *App) toolRunScript(ctx context.Context, id any, args map[string]any, ca
 // the lease is held and may still refuse (it is where a one-time approval is
 // used). Revoke All, or Revoke on the caller, stops the run where it stands.
 func (a *App) execScript(ctx context.Context, id any, name, code string, sargs map[string]any, timeout time.Duration, caller rpcCaller, hasCaller, control bool, scope string, window any, admit func() map[string]any) map[string]any {
-	ctx, untrack := a.trackRun(ctx, caller.ClientID)
+	ctx, untrack := a.trackScript(ctx, caller.ClientID)
 	defer untrack()
 	if a.callerRevoked(caller) {
 		return scriptToolResult(id, map[string]any{"outcome": outcomeNotSent, "error_code": "revoked", "error": errAccessRevoked.Error()})
@@ -292,17 +382,21 @@ func (a *App) execScript(ctx context.Context, id any, name, code string, sargs m
 		tool = "phone_run_script"
 	}
 	var leaseTTLMs int64
+	var windowUsed bool
 	if a.lease != nil && hasCaller {
 		use := screenRead
 		if control {
 			use = screenControl
 		}
-		release, ttl, conflict := a.lease.acquireScope(caller, tool, use, scope)
+		release, ttl, conflict, err := a.acquireScreen(ctx, caller, tool, use, scope, false)
+		if err != nil {
+			return errorResult(id, true, err)
+		}
 		if conflict != nil {
 			return leaseBusyResult(id, true, conflict)
 		}
 		leaseTTLMs = ttl.Milliseconds()
-		defer release()
+		defer func() { release(scope == "" || windowUsed) }()
 	}
 	if admit != nil {
 		if refused := admit(); refused != nil {
@@ -311,7 +405,7 @@ func (a *App) execScript(ctx context.Context, id any, name, code string, sargs m
 	}
 	res := a.runScript(ctx, scriptOptions{
 		Code: code, Args: sargs, Timeout: timeout, Caller: caller, Window: window,
-		Control: control, LeaseTTLMs: leaseTTLMs,
+		Control: control, LeaseTTLMs: leaseTTLMs, WindowUsed: &windowUsed,
 	})
 	code2, _ := res["error_code"].(string)
 	// The log names the script and the outcome, never its code, its
@@ -341,7 +435,7 @@ func (a *App) toolLock(ctx context.Context, id any, args map[string]any, caller 
 	scope := scopeFromArgs(args)
 	switch action {
 	case "status":
-		locks := a.lease.locksSnapshot(caller.ClientID)
+		locks := a.lease.locksSnapshot(caller.agentKey())
 		m := map[string]any{"locks": locks, "scope": scopeLabel(scope)}
 		for _, entry := range locks {
 			if entry["kind"] == "session" && entry["scope"] == scopeLabel(scope) && entry["mine"] == true {
@@ -351,11 +445,25 @@ func (a *App) toolLock(ctx context.Context, id any, args map[string]any, caller 
 		return scriptToolResult(id, m)
 	case "acquire":
 		ttl := time.Duration(0)
-		if v, ok := asInt64(args["ttl_ms"]); ok {
+		if v, ok := wholeNumber(args["ttl_ms"]); ok {
 			ttl = time.Duration(v) * time.Millisecond
 		}
 		label := strings.TrimSpace(optString(args, "label"))
-		info, conflict := a.lease.acquireSessionLock(caller, scope, label, ttl)
+		// A lock on a window that is not there would only keep others out.
+		if scope != "" && !a.lease.holdsLock(caller.agentKey(), scope) {
+			if err := a.checkWindow(ctx, caller, scope); err != nil {
+				return errorResult(id, true, err)
+			}
+		}
+		var info map[string]any
+		conflict, err := a.settleScope(ctx, caller, scope, time.Time{}, func(apart map[string]bool) *leaseConflict {
+			var c *leaseConflict
+			info, c = a.lease.acquireSessionLock(caller, scope, label, ttl, apart)
+			return c
+		})
+		if err != nil {
+			return errorResult(id, true, err)
+		}
 		if conflict != nil {
 			return leaseBusyResult(id, true, conflict)
 		}
@@ -369,6 +477,16 @@ func (a *App) toolLock(ctx context.Context, id any, args map[string]any, caller 
 		m := map[string]any{"released": released, "scope": scopeLabel(scope)}
 		if !released {
 			m["reason"] = reason
+		}
+		// A lock taken under another name of the window is still there.
+		var held []any
+		for _, entry := range a.lease.locksSnapshot(caller.agentKey()) {
+			if entry["kind"] == "session" && entry["mine"] == true && reason != releaseInFlight {
+				held = append(held, entry["scope"])
+			}
+		}
+		if held != nil {
+			m["your_locks"] = held
 		}
 		return scriptToolResult(id, m)
 	}
@@ -439,6 +557,11 @@ func (a *App) toolScripts(ctx context.Context, id any, args map[string]any, call
 			}
 		}
 		if pol != scriptPolicyFull {
+			// Exactly this is stored and may run: the owner approved it, and only
+			// the approval itself has expired. Do not ask them again.
+			if s, ok := a.scripts.get(name); ok && s.Code == code && s.Description == desc && s.Approved && s.Enabled {
+				return scriptToolResult(id, map[string]any{"saved": true, "script": s.summary()})
+			}
 			req.Reason = "script_policy_blocked"
 			return a.blockedScript(id, "script_policy_blocked",
 				"saving a script needs the owner's approval under the "+pol+" policy", "owner approval to save, or the full policy", req, approvalID)

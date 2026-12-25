@@ -9,6 +9,51 @@ final class InputLocksTest {
         globalExcludesEverything();
         windowsAreIndependent();
         betweenInputs();
+        offScreen();
+        releasing();
+    }
+
+    /** A reply or a file goes beside every input, but an install waits for it. */
+    private static void offScreen() throws Exception {
+        InputLocks l = new InputLocks();
+        Check.that(l.beginOffScreen() && l.beginOffScreen(), "two at once");
+        Check.that(!l.isBusy() && l.tryGlobal("click", "b").ok, "they are in no input's way");
+        Check.that(l.beginOffScreen(), "nor is an input in theirs");
+        l.releaseGlobal();
+        int[] freed = {0};
+        Check.eq(null, l.release("a", () -> freed[0]++), "nor in that of a release");
+        Check.eq(1, freed[0], "the screen is free");
+        CountDownLatch ran = new CountDownLatch(1);
+        AtomicBoolean refused = new AtomicBoolean();
+        Thread t = new Thread(() -> l.betweenInputs(() -> {
+            refused.set(!l.beginOffScreen());
+            ran.countDown();
+        }));
+        t.start();
+        l.endOffScreen();
+        l.endOffScreen();
+        Check.that(!ran.await(100, TimeUnit.MILLISECONDS), "an install waits for the last one");
+        l.endOffScreen();
+        Check.that(ran.await(2, TimeUnit.SECONDS) && refused.get(), "and lets none start");
+        t.join(2000);
+        Check.that(l.beginOffScreen(), "until it is over");
+    }
+
+    private static void releasing() {
+        InputLocks l = new InputLocks();
+        int[] freed = {0};
+        Runnable whenFree = () -> freed[0]++;
+        Check.that(l.tryWindow(3, "drag", "b").ok, "another client's input runs");
+        Check.eq(null, l.release("a", whenFree), "it does not refuse a release");
+        Check.eq(0, freed[0], "but the control indicator stays for it");
+        Check.eq("drag", l.release("b", whenFree), "its own input does");
+        l.releaseWindow(3);
+        Check.that(l.tryGlobal("type", "a").ok, "a whole-screen input");
+        Check.eq("type", l.release("a", whenFree), "refuses a release of its own client");
+        Check.eq(null, l.release("b", whenFree), "and of no other");
+        l.releaseGlobal();
+        Check.eq(null, l.release("a", whenFree), "nothing runs");
+        Check.eq(1, freed[0], "the screen is free");
     }
 
     private static void globalExcludesEverything() {

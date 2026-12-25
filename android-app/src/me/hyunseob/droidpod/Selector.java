@@ -1,10 +1,12 @@
 package me.hyunseob.droidpod;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -46,6 +48,18 @@ final class Selector {
     static final int MAX_REGEX_ALTERNATIONS = 20;
     static final int MAX_REGEX_GROUPS = 20;
     static final int MAX_REGEX_DEPTH = 5;
+    /**
+     * In how many ways the optional parts, counted repetitions and alternatives of a pattern may come together. The
+     * index is how often the length of the text multiplies them: once for each unbounded quantifier, and once more
+     * unless the pattern begins with ^.
+     */
+    private static final int[] MAX_REGEX_WAYS = {500_000, 500_000, 10_000, 1_000};
+    /** In how many ways a repeated group may match, all its rounds together: (\d ?){6} has 64. */
+    private static final int MAX_REGEX_GROUP_WAYS = 2_000;
+    /** Between the labels of a row, where a tree shows them folded into one. */
+    static final String LABEL_SEPARATOR = " | ";
+    /** Trees and answers cut a text at 80 characters or later; {@link #norm} can leave a few less. */
+    private static final int MIN_CUT_CHARS = 60;
 
     final String text;
     final String desc;
@@ -53,6 +67,10 @@ final class Selector {
     final String textRegex;
     final String resId;
     final String cls;
+    /** Required editable state, or null when not filtered. */
+    final Boolean editable;
+    /** Required effective clickable state (node or clickable ancestor), or null when not filtered. */
+    final Boolean clickable;
     /** The container the target must be inside, or null. */
     final Selector within;
     /** 0-based position among the matches in reading order, or null. */
@@ -79,6 +97,11 @@ final class Selector {
 
     Selector(String text, String desc, String hint, String textRegex, String resId, String cls,
             Selector within, Integer index) {
+        this(text, desc, hint, textRegex, resId, cls, null, null, within, index);
+    }
+
+    Selector(String text, String desc, String hint, String textRegex, String resId, String cls,
+            Boolean editable, Boolean clickable, Selector within, Integer index) {
         this.text = blankToNull(text);
         this.desc = blankToNull(desc);
         this.hint = blankToNull(hint);
@@ -87,6 +110,8 @@ final class Selector {
         if (rid != null && rid.startsWith("#")) rid = blankToNull(rid.substring(1));
         this.resId = rid;
         this.cls = blankToNull(cls);
+        this.editable = editable;
+        this.clickable = clickable;
         this.within = within;
         this.index = index;
         this.textLc = norm(this.text);
@@ -99,7 +124,7 @@ final class Selector {
     static Selector ofString(String s) {
         if (s == null) return null;
         String t = s.trim();
-        if (t.startsWith("#")) return new Selector(null, null, null, null, t.substring(1), null, null, null);
+        if (t.startsWith("#")) return new Selector(null, null, null, null, t, null, null, null);
         return new Selector(t, null, null, null, null, null, null, null);
     }
 
@@ -120,26 +145,70 @@ final class Selector {
 
     /** Nesting state while {@link #checkSafe} reads a pattern. */
     private static final class Group {
-        boolean quantified;
-        boolean alternation;
+        /** Holds a *, + or {n,}, or a group that is repeated. */
+        boolean loops;
+        /** Can match in more than one way: holds an optional part, a repetition from n to m or an alternation. */
+        boolean varies;
+        /** The ways through the alternatives before this one, through this one, and through its last atom alone. */
+        double before, ways = 1, last = 1;
+        /** The alternatives that are plain words, and this one as far as it is read, or null when it is none. */
+        final List<String> words = new ArrayList<>();
+        StringBuilder word = new StringBuilder();
+
+        /** One more atom; c is what it stands for, or null when that is not one plain character. */
+        void atom(Character c) {
+            last = 1;
+            if (c == null || Character.isSurrogate(c) || c > '~' && !String.valueOf(c).toUpperCase(Locale.ROOT).equals(lower(String.valueOf(c)))) word = null;
+            else if (word != null) word.append(c);
+        }
+
+        void repeat(double choices) {
+            ways = ways / last * (last - 1 + choices);
+            last = 1;
+            word = null;
+        }
+
+        void endAlternative() {
+            if (word == null) before += ways;
+            else words.add(lower(word.toString()));
+            ways = last = 1;
+            word = new StringBuilder();
+        }
+
+        /** The ways through all alternatives. Of several words only those fit at one place that begin alike. */
+        double all() {
+            endAlternative();
+            int most = 0;
+            for (String w : words) {
+                int fit = 0;
+                for (String other : words) if (w.startsWith(other)) fit++;
+                most = Math.max(most, fit);
+            }
+            return before + most;
+        }
     }
 
     /**
      * Refuses a pattern that can backtrack for a long time, whatever the text:
      * <ul>
      * <li>backreferences ({@code \1}, {@code \k<name>}) and lookarounds;</li>
-     * <li>a repeated group that holds a quantifier or an alternation, such as
-     * {@code (a+)+}, {@code (\w+)*}, {@code (.*?a){30}} or {@code (a|aa)+};</li>
+     * <li>{@code \c}, and {@code \Q} in a class: what follows them is easily read as something else than Android does;</li>
+     * <li>a repeated group that holds an unbounded quantifier or another repeated group, such as
+     * {@code (a+)+}, {@code (\w+)*} or {@code (.*?a){30}}, and one without an end to its rounds, or with
+     * more than {@link #MAX_REGEX_GROUP_WAYS} ways through them, that can match in more than one way,
+     * such as {@code (a|aa)+}; {@code (,\d{3})*} and {@code (\d ?){6}} are fine;</li>
      * <li>a repetition count above {@link #MAX_REGEX_REPEAT};</li>
      * <li>more than {@link #MAX_REGEX_UNBOUNDED} unbounded quantifiers
      * ({@code *}, {@code +}, {@code {n,}}) in all, since each one multiplies
      * the work on a text that almost matches;</li>
      * <li>more than {@link #MAX_REGEX_ALTERNATIONS} alternations,
      * {@link #MAX_REGEX_GROUPS} groups or groups nested deeper than
-     * {@link #MAX_REGEX_DEPTH}, and the comments flag (x).</li>
+     * {@link #MAX_REGEX_DEPTH}, the comments flag (x) and comments;</li>
+     * <li>optional parts, counted repetitions and alternatives that can come together in more ways than
+     * {@link #MAX_REGEX_WAYS}: each {@code a?} of {@code a?a?a?b} doubles the work.</li>
      * </ul>
      * With these, and at most {@link #MAX_REGEX_INPUT} characters of text,
-     * the worst search stays polynomial and small. The pattern has already
+     * every search ends. The pattern has already
      * compiled, so the syntax itself is valid.
      */
     static void checkSafe(String re) {
@@ -157,6 +226,7 @@ final class Selector {
                     if (d >= '1' && d <= '9' || d == 'k') {
                         throw new InvalidRegex("text_regex may not use backreferences.");
                     }
+                    if (d == 'c') throw new InvalidRegex("text_regex may not use \\c.");
                     if (d == 'Q') {
                         int end = re.indexOf("\\E", i + 2);
                         i = end < 0 ? n : end + 2;
@@ -166,16 +236,19 @@ final class Selector {
                     } else {
                         i += 2;
                     }
+                    cur.atom(d < '0' || d > '9' && d < 'A' || d > 'Z' && d < 'a' || d > 'z' ? d : null);
                     atom = true;
                     lastGroup = null;
                     continue;
                 }
                 case '[':
                     i = skipClass(re, i);
+                    cur.atom(null);
                     atom = true;
                     lastGroup = null;
                     continue;
                 case '(': {
+                    if (re.startsWith("(?#", i)) throw new InvalidRegex("text_regex may not hold comments.");
                     if (re.startsWith("(?=", i) || re.startsWith("(?!", i)
                             || re.startsWith("(?<=", i) || re.startsWith("(?<!", i)) {
                         throw new InvalidRegex("text_regex may not use lookahead or lookbehind.");
@@ -216,8 +289,11 @@ final class Selector {
                 case ')': {
                     Group closed = cur;
                     cur = stack.isEmpty() ? new Group() : stack.pop();
-                    cur.quantified |= closed.quantified;
-                    cur.alternation |= closed.alternation;
+                    cur.loops |= closed.loops;
+                    cur.varies |= closed.varies;
+                    cur.atom(null);
+                    cur.last = closed.all();
+                    cur.ways *= cur.last;
                     lastGroup = closed;
                     atom = true;
                     i++;
@@ -225,7 +301,8 @@ final class Selector {
                 }
                 case '|':
                     alternations++;
-                    cur.alternation = true;
+                    cur.varies = true;
+                    cur.endAlternative();
                     atom = false;
                     lastGroup = null;
                     i++;
@@ -236,6 +313,7 @@ final class Selector {
                 case '{': {
                     int max;
                     int end;
+                    int least = c == '+' ? 1 : 0;
                     if (c == '{') {
                         end = re.indexOf('}', i);
                         if (end < 0) {
@@ -249,6 +327,7 @@ final class Selector {
                             throw new InvalidRegex("text_regex repetition counts are limited to " + MAX_REGEX_REPEAT + ".");
                         }
                         max = hi;
+                        least = lo;
                         end++;
                     } else {
                         max = c == '?' ? 1 : -1;
@@ -265,11 +344,21 @@ final class Selector {
                         throw new InvalidRegex("text_regex may use at most " + MAX_REGEX_UNBOUNDED
                                 + " of *, + or {n,}.");
                     }
-                    if (repeats && lastGroup != null && (lastGroup.quantified || lastGroup.alternation)) {
-                        throw new InvalidRegex("text_regex may not repeat a group that holds a quantifier or an"
-                                + " alternation, such as (a+)+ or (a|b)*.");
+                    if (repeats && lastGroup != null) {
+                        double rounds = 0;
+                        if (max > 0) for (int k = least; k <= max; k++) rounds += Math.pow(cur.last, k);
+                        if (lastGroup.loops || lastGroup.varies && (max < 0 || rounds > MAX_REGEX_GROUP_WAYS)) {
+                            throw new InvalidRegex("text_regex may not repeat a group that can match in many ways,"
+                                    + " such as (a+)+ or (a|b)*.");
+                        }
+                        // As many more ways as the rounds have; see repeat().
+                        cur.repeat(max < 0 ? 1 : rounds - cur.last + 1);
+                        cur.loops = true;
+                    } else {
+                        cur.repeat(max < 0 ? 1 : Math.max(1, max - least + 1));
                     }
-                    cur.quantified = true;
+                    cur.loops |= max < 0;
+                    cur.varies |= max != least;
                     atom = false;
                     lastGroup = null;
                     i = end;
@@ -277,9 +366,14 @@ final class Selector {
                 }
                 default:
                     atom = c != '^' && c != '$';
+                    cur.atom(atom && c != '.' ? c : null);
                     lastGroup = null;
                     i++;
             }
+        }
+        boolean anchored = re.matches("(?s)(\\(\\?[a-ln-zA-Z]+\\))*\\^(?![?*+{]).*") && cur.before == 0 && cur.words.isEmpty();
+        if (cur.all() > MAX_REGEX_WAYS[unbounded + (anchored ? 0 : 1)]) {
+            throw new InvalidRegex("text_regex has too many optional parts, counted repetitions and alternatives; use fewer.");
         }
         if (alternations > MAX_REGEX_ALTERNATIONS) {
             throw new InvalidRegex("text_regex may use at most " + MAX_REGEX_ALTERNATIONS + " alternations.");
@@ -308,6 +402,9 @@ final class Selector {
         while (j < n) {
             char c = re.charAt(j);
             if (c == '\\') {
+                if (re.startsWith("c", j + 1) || re.startsWith("Q", j + 1)) {
+                    throw new InvalidRegex("text_regex may not use \\c, or \\Q in [ ].");
+                }
                 j += 2;
                 continue;
             }
@@ -325,9 +422,69 @@ final class Selector {
         return n;
     }
 
+    /** This selector with other values for what names a node by its words or class, and without index. */
+    Selector with(String text, String desc, String hint, String textRegex, String cls) {
+        return new Selector(text, desc, hint, textRegex, resId, cls, editable, clickable, within, null);
+    }
+
+    Selector withoutResId() {
+        return new Selector(text, desc, hint, textRegex, null, cls, editable, clickable, within, null);
+    }
+
+    /** Whether text or text_regex can be meant for a whole row, "Wi-Fi | Connected", which no single node says. */
+    boolean namesFoldedRow() {
+        return joinsLabels(textLc) || textRegex != null && (textRegex.contains("\\|") || textRegex.contains("[|]"));
+    }
+
+    /** Whether it has words and what a row has itself, as one line of a tree shows them, though the words are in the row. */
+    boolean namesRowAndLabel() {
+        return words() && (resId != null || cls != null || desc != null) && !Boolean.TRUE.equals(editable);
+    }
+
+    /** @param query as {@link #norm} gives it: cut at a separator, it has lost the space at that end */
+    static boolean joinsLabels(String query) {
+        return query != null && (query.contains(LABEL_SEPARATOR) || query.endsWith(" |") || query.startsWith("| "));
+    }
+
+    /**
+     * How well a text fits a query, both as {@link #norm} gives them. A long query that ends in "…" was
+     * copied from where a tree or an answer cut the text, which then only has to begin like it.
+     */
+    static int rate(String shown, String query) {
+        if (shown.equals(query)) return EXACT;
+        if (shown.contains(query)) return PARTIAL;
+        int cut = query.length() - 1;
+        if (cut < 1 || query.charAt(cut) != '…') return NONE;
+        // norm has put letters together: count them as the cut did.
+        if (cut < MIN_CUT_CHARS && Normalizer.normalize(query, Normalizer.Form.NFD).length() <= MIN_CUT_CHARS) return NONE;
+        String begin = query.substring(0, cut).trim();
+        if (shown.startsWith(begin)) return EXACT;
+        int last = begin.length() - 1;
+        return last > 0 && last < shown.length() && shown.regionMatches(0, begin, 0, last)
+                && isPartOf(begin.charAt(last), shown.charAt(last)) ? EXACT : NONE;
+    }
+
+    /** Whether a cut through letter leaves c: half an emoji, which arrives as "?", or a letter without its accent. */
+    private static boolean isPartOf(char c, char letter) {
+        if (Character.isHighSurrogate(letter)) return c == '?' || c == '\uFFFD';
+        return Normalizer.normalize(String.valueOf(letter), Normalizer.Form.NFD)
+                .startsWith(Normalizer.normalize(String.valueOf(c), Normalizer.Form.NFD));
+    }
+
     /** True when no key that looks at a node is set (within and index alone select nothing). */
     boolean isEmpty() {
-        return text == null && desc == null && hint == null && regex == null && resId == null && cls == null;
+        return text == null && desc == null && hint == null && regex == null && resId == null && cls == null
+                && editable == null && clickable == null;
+    }
+
+    /** Whether a class is all that it names. */
+    boolean onlyClass() {
+        return cls != null && !words() && desc == null && hint == null && resId == null && within == null && index == null;
+    }
+
+    /** Whether it looks for a text. */
+    boolean words() {
+        return text != null || regex != null;
     }
 
     /**
@@ -338,40 +495,28 @@ final class Selector {
      * @param clsFull the node's full class name, or ""
      */
     int match(String nodeText, String nodeDesc, String nodeHint, String resIdFull, String clsFull) {
+        return match(nodeText, nodeDesc, nodeHint, resIdFull, clsFull, false, false);
+    }
+
+    int match(String nodeText, String nodeDesc, String nodeHint, String resIdFull, String clsFull,
+            boolean nodeEditable, boolean nodeClickable) {
+        return match(nodeText, nodeDesc, nodeHint, resIdFull, clsFull, nodeEditable, () -> nodeClickable);
+    }
+
+    int match(String nodeText, String nodeDesc, String nodeHint, String resIdFull, String clsFull,
+            boolean nodeEditable, BooleanSupplier nodeClickable) {
+        if (editable != null && editable.booleanValue() != nodeEditable) return NONE;
         if (resId != null && !resIdMatches(resIdFull)) return NONE;
         if (cls != null && !classMatches(clsFull)) return NONE;
         String t = norm(nz(nodeText));
         String d = norm(nz(nodeDesc));
         int quality = EXACT;
-        if (textLc != null) {
-            if (t.equals(textLc) || d.equals(textLc)) {
-                // exact
-            } else if (t.contains(textLc) || d.contains(textLc)) {
-                quality = PARTIAL;
-            } else {
-                return NONE;
-            }
-        }
-        if (descLc != null) {
-            if (d.equals(descLc)) {
-                // exact
-            } else if (d.contains(descLc)) {
-                quality = PARTIAL;
-            } else {
-                return NONE;
-            }
-        }
-        if (hintLc != null) {
-            String h = norm(nz(nodeHint));
-            if (h.equals(hintLc)) {
-                // exact
-            } else if (h.contains(hintLc)) {
-                quality = PARTIAL;
-            } else {
-                return NONE;
-            }
-        }
+        if (textLc != null) quality = Math.max(rate(t, textLc), rate(d, textLc));
+        if (descLc != null) quality = Math.min(quality, rate(d, descLc));
+        if (hintLc != null) quality = Math.min(quality, rate(norm(nz(nodeHint)), hintLc));
+        if (quality == NONE) return NONE;
         if (regex != null && !find(regex, nz(nodeText)) && !find(regex, nz(nodeDesc))) return NONE;
+        if (clickable != null && clickable.booleanValue() != nodeClickable.getAsBoolean()) return NONE;
         return quality;
     }
 
@@ -412,6 +557,22 @@ final class Selector {
         return m.find();
     }
 
+    /**
+     * Like {@link #find}, and then in the rest of s, part by part, while that is quick: a pattern that was slow on the
+     * first part gets no other. The parts overlap by half; ^ and $ stay the ends of s.
+     */
+    static boolean findInLong(Pattern re, String s) {
+        long end = System.nanoTime() + REGEX_BUDGET_MS * 1_000_000L;
+        if (find(re, s)) return true;
+        int step = MAX_REGEX_INPUT / 2;
+        for (int from = step; from + step < s.length() && System.nanoTime() < end; from += step) {
+            Matcher m = re.matcher(new TimedChars(s, System.nanoTime() + REGEX_BUDGET_MS * 1_000_000L));
+            m.region(from, Math.min(s.length(), from + MAX_REGEX_INPUT)).useAnchoringBounds(false).useTransparentBounds(true);
+            if (m.find()) return true;
+        }
+        return false;
+    }
+
     /** "text \"OK\" and res_id \"send\"", for messages. Never holds node text. */
     String describe() {
         StringBuilder sb = new StringBuilder();
@@ -421,6 +582,8 @@ final class Selector {
         add(sb, "text_regex", textRegex);
         add(sb, "res_id", resId);
         add(sb, "class", cls);
+        addBool(sb, "editable", editable);
+        addBool(sb, "clickable", clickable);
         if (within != null) sb.append(sb.length() > 0 ? " " : "").append("within (").append(within.describe()).append(")");
         if (index != null) sb.append(sb.length() > 0 ? " " : "").append("index ").append(index);
         return sb.toString();
@@ -431,6 +594,12 @@ final class Selector {
         if (sb.length() > 0) sb.append(" and ");
         String shown = v.length() > 60 ? v.substring(0, 60) + "…" : v;
         sb.append(key).append(" \"").append(shown).append('"');
+    }
+
+    private static void addBool(StringBuilder sb, String key, Boolean v) {
+        if (v == null) return;
+        if (sb.length() > 0) sb.append(" and ");
+        sb.append(key).append(' ').append(v);
     }
 
     /**
@@ -499,11 +668,17 @@ final class Selector {
         if (s == null) return true;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (Character.isSpaceChar(c) || Character.isWhitespace(c)) continue;
-            if (c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\u2060' || c == '\uFEFF') continue;
+            if (c <= ' ' || c == '\u0085' || Character.isSpaceChar(c) || Character.isWhitespace(c)) continue;
+            if (c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\uFEFF' || isUnseen(c)) continue;
             return false;
         }
         return true;
+    }
+
+    /** Whether c shows nothing by itself: a soft hyphen, a word joiner, or a mark for the direction of writing. */
+    private static boolean isUnseen(char c) {
+        return c == '\u00AD' || c == '\u061C' || c == '\u200E' || c == '\u200F' || c >= '\u202A' && c <= '\u202E'
+                || c >= '\u2060' && c <= '\u2069';
     }
 
     private static String lower(String s) {
@@ -514,16 +689,24 @@ final class Selector {
      * Lower case with every run of Unicode spaces (no-break, thin, hair,
      * narrow, ideographic, tabs, line breaks) turned into one ASCII space and
      * the ends trimmed, so "7:45 AM" written with a narrow no-break space
-     * compares equal to "7:45 AM". Only text,
-     * desc and hint comparisons use it; text_regex sees the text as it is.
+     * compares equal to "7:45 AM", and the hyphens of "Wi‑Fi" turned into
+     * "-". Marks that show nothing are left out, and letters written in parts (an
+     * accent of its own, Korean file names from a Mac) are put together, since
+     * nobody sees either on the screen. Only text, desc and hint comparisons
+     * use it; text_regex sees the text as it is.
      */
     static String norm(String s) {
         if (s == null) return null;
         StringBuilder sb = null;
-        boolean space = false;
+        boolean space = false, compose = false;
         int n = s.length();
         for (int i = 0; i < n; i++) {
             char c = s.charAt(i);
+            if (c > '~' && isUnseen(c)) {
+                if (sb == null) sb = new StringBuilder(n).append(s, 0, i);
+                continue;
+            }
+            compose |= c >= '\u0300' && (c < '\uAC00' || c > '\uD7A3'); // the others, Korean syllables too, are in one piece
             boolean ws = Character.isSpaceChar(c) || Character.isWhitespace(c) || c == '\u200B' || c == '\uFEFF';
             if (ws) {
                 if (sb == null) {
@@ -540,7 +723,8 @@ final class Selector {
             space = false;
         }
         String out = sb == null ? s : sb.toString();
-        return out.toLowerCase(Locale.ROOT);
+        if (compose) out = Normalizer.normalize(out, Normalizer.Form.NFC);
+        return out.toLowerCase(Locale.ROOT).replace('\u2010', '-').replace('\u2011', '-');
     }
 
     private static String nz(String s) {

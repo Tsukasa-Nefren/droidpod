@@ -15,6 +15,8 @@ import android.os.SystemClock;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.time.Duration;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -30,6 +32,7 @@ public class ControlScreenHoldTest {
     // Exercise the leased control dispatcher with synthetic inputs and windows.
     public static class TestService extends PhoneAccessibilityService {
         Runnable duringControl = () -> {};
+        Runnable duringLook = () -> {};
         String failure;
 
         @Override
@@ -37,6 +40,12 @@ public class ControlScreenHoldTest {
             duringControl.run();
             if (failure != null) throw BridgeException.notSent(failure, "Input rejected.");
             return new JSONObject().put("outcome", BridgeException.SENT);
+        }
+
+        @Override
+        public String sensitiveOnScreen() {
+            duringLook.run();
+            return super.sensitiveOnScreen();
         }
 
         @Override
@@ -68,8 +77,21 @@ public class ControlScreenHoldTest {
     }
 
     private JSONObject release(String callerId) throws Exception {
-        return rpc.dispatch("release", new JSONObject().put(RpcDispatcher.PARAM_CALLER_ID, callerId),
-                SystemClock.uptimeMillis() + 3_000, "client", 0);
+        return release(new JSONObject().put(RpcDispatcher.PARAM_CALLER_ID, callerId));
+    }
+
+    private JSONObject release(JSONObject params) throws Exception {
+        return rpc.dispatch("release", params, SystemClock.uptimeMillis() + 3_000, "client", 0);
+    }
+
+    /** tsfunnel says so when another client holds the other half of a split screen. */
+    @Test
+    public void aReleaseKeepsTheDisplayOnForAnotherClient() throws Exception {
+        call("global_action", 30_000);
+        JSONObject params = new JSONObject().put(RpcDispatcher.PARAM_CALLER_ID, "client_a").put("display_in_use", true);
+        JSONObject result = release(params);
+        assertTrue(result.toString(), result.optBoolean("released"));
+        assertTrue(held());
     }
 
     private void call(String action, long leaseMs) throws Exception {
@@ -115,6 +137,23 @@ public class ControlScreenHoldTest {
         call("global_action", 30_000);
         assertTrue(release("client_b").getBoolean("released"));
         assertTrue(held());
+    }
+
+    @Test
+    public void anInputOfAnotherClientDoesNotRefuseARelease() throws Exception {
+        JSONObject[] during = new JSONObject[1];
+        service.duringControl = () -> {
+            FutureTask<JSONObject> other = new FutureTask<>(() -> release("client_b"));
+            new Thread(other).start();
+            try {
+                during[0] = other.get(2, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        };
+        call("global_action", 30_000);
+        assertTrue(String.valueOf(during[0]), during[0].optBoolean("released"));
+        assertTrue("the display stays on for the client at work", held());
     }
 
     @Test
@@ -241,7 +280,7 @@ public class ControlScreenHoldTest {
             server.answer("/control/revoke_all", 200, "{\"ok\":true,\"revoked_clients\":1}");
             call("global_action", 30_000);
             assertTrue(held());
-            assertTrue(ControlClient.revokeClient(TestApp.app(), "client"));
+            assertTrue(ControlClient.revokeClient(TestApp.app(), "client_a"));
             assertFalse(held());
             call("global_action", 30_000);
             assertTrue(held());
@@ -268,6 +307,26 @@ public class ControlScreenHoldTest {
             service.onAccessibilityEvent(event);
             assertFalse(held());
         }
+    }
+
+    /** DroidPod's own window answers that look on the main thread, which may be at the hold with an event just then. */
+    @Test
+    public void aLookAtTheScreenKeepsNobodyFromTheHold() throws Exception {
+        call("global_action", 30_000);
+        boolean[] free = new boolean[1];
+        service.duringLook = () -> {
+            Thread other = new Thread(service.screenHold::generation);
+            other.start();
+            try {
+                other.join(2_000);
+            } catch (InterruptedException e) {
+                throw new RuntimeException(e);
+            }
+            free[0] = !other.isAlive();
+        };
+        service.screenHold.checkWindow(null, false);
+        assertTrue(free[0]);
+        assertTrue(held());
     }
 
     @Test

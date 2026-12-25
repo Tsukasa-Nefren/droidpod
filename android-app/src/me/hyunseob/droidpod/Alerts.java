@@ -6,6 +6,9 @@ package me.hyunseob.droidpod;
  * one wins. Nothing here touches Android; the service posts the result.
  */
 final class Alerts {
+    /** An update, a restart or a tool that suspends the service for a moment can fall into one sync, not into two. */
+    private static final int MISSED_SYNCS = 2;
+
     private Alerts() {
     }
 
@@ -25,14 +28,16 @@ final class Alerts {
     /**
      * @param setupDone whether the user has finished setup once
      * @param batteryOk whether DroidPod is exempt from battery optimization
+     * @param accessUnbound whether the accessibility service is switched on but not connected
      * @param nowSeconds the wall clock, in seconds since the epoch
      * @return the alert to show, or null when nothing needs one
      */
     static Alert pick(BridgeState st, boolean setupDone, boolean batteryOk, long nowSeconds) {
-        return pick(st, setupDone, batteryOk, nowSeconds, UiStrings.english());
+        return pick(st, setupDone, batteryOk, false, nowSeconds, UiStrings.english());
     }
 
-    static Alert pick(BridgeState st, boolean setupDone, boolean batteryOk, long nowSeconds, UiStrings s) {
+    static Alert pick(BridgeState st, boolean setupDone, boolean batteryOk, boolean accessUnbound, long nowSeconds,
+            UiStrings s) {
         UiStrings text = s != null ? s : UiStrings.english();
         if (st.tsKeyExpired) {
             return new Alert("key_expired", text.get(UiStrings.Key.ALERT_KEY_EXPIRED_TITLE),
@@ -41,6 +46,12 @@ final class Alerts {
         if (setupDone && !st.funnelReady && !st.authUrl.isEmpty()) {
             return new Alert("needs_login:" + st.authUrl, text.get(UiStrings.Key.ALERT_NEEDS_LOGIN_TITLE),
                     text.get(UiStrings.Key.ALERT_NEEDS_LOGIN_BODY));
+        }
+        if (setupDone && st.accessibilityMissed >= MISSED_SYNCS) {
+            // One key for both: it is one loss, whichever way out of it there is.
+            return new Alert("accessibility_lost",
+                    text.get(accessUnbound ? UiStrings.Key.ACCESSIBILITY_UNBOUND_TITLE : UiStrings.Key.ALERT_ACCESSIBILITY_TITLE),
+                    text.get(accessUnbound ? UiStrings.Key.ALERT_ACCESSIBILITY_UNBOUND_BODY : UiStrings.Key.ALERT_ACCESSIBILITY_BODY));
         }
         if (setupDone && !batteryOk) {
             return new Alert("battery_opt", text.get(UiStrings.Key.ALERT_BATTERY_TITLE),

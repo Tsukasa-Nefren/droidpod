@@ -17,8 +17,10 @@ import android.content.res.Configuration;
 import android.net.ConnectivityManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.LocaleList;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.service.notification.StatusBarNotification;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
@@ -33,25 +35,33 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 public class BridgeService extends Service {
     private static final String TAG = "DroidPod";
-    public static final String PACKAGE = "me.hyunseob.droidpod";
+    public static final String PACKAGE = Edition.PACKAGE;
     /** Restart tsfunnel even when hostname and auth key are unchanged (the UI's explicit restart). */
     public static final String EXTRA_FORCE_RESTART = "force_restart";
     public static final String CHANNEL_ID = "droidpod_channel";
     public static final String ALERT_CHANNEL_ID = "droidpod_alerts";
-    private static final int ALERT_NOTIFICATION_ID = 2;
-    static final int LOCAL_RPC_PORT = 18787;
+    static final int STATUS_NOTIFICATION_ID = 1;
+    static final int ALERT_NOTIFICATION_ID = 2;
+    static final int LOCAL_RPC_PORT = Edition.PORT;
     /** tsfunnel's loopback control API (connected clients, revoke, pause). */
-    static final int LOCAL_CONTROL_PORT = 18788;
+    static final int LOCAL_CONTROL_PORT = Edition.PORT + 1;
 
     // What the activity and the accessibility service read about this service
     // lives in BridgeState, as one value that is replaced as a whole.
 
-    /** Tracks the last posted alert key so we don't re-buzz the user for the same condition. */
-    private static volatile String lastAlertKey = "";
+    /**
+     * Tracks the last posted alert key so we don't re-buzz the user for the same condition. Null in a new
+     * process: Android keeps the notifications of the one before, and its alert may be over.
+     */
+    private static volatile String lastAlertKey;
+    private static volatile String lastAlertBody;
+    /** The languages the notifications were written in. */
+    private LocaleList locales;
     private static volatile BridgeService instance;
     /**
      * Shared by this process and the tsfunnel child it launches, and new on
@@ -74,6 +84,7 @@ public class BridgeService extends Service {
     final TsSupervisor supervisor = new TsSupervisor(this);
     /** Runs what tsfunnel asks for over the local RPC link. */
     final RpcDispatcher rpc = new RpcDispatcher(this);
+    private final ScriptAwake scriptAwake = new ScriptAwake(this);
 
     /** Longest a single RPC may run. tsfunnel's HTTP timeout is this plus 5 seconds. */
     private static final long MAX_BUDGET_MS = 15000;
@@ -201,13 +212,14 @@ public class BridgeService extends Service {
      */
     public static void setPaused(Context ctx, boolean paused) {
         Context app = ctx.getApplicationContext();
-        app.getSharedPreferences(Prefs.PREFS, MODE_PRIVATE).edit().putBoolean(Prefs.KEY_PAUSED, paused).commit();
+        InputPauseGuard.setPaused(app, paused);
         Log.i(TAG, "paused=" + paused);
         if (paused) {
             PhoneAccessibilityService.releaseScreenHold();
             PhoneAccessibilityService.hideOverlayNow();
             LegacyScreenCapture.release(app);
             PhoneAccessibilityService.clearScreenshotsNow();
+            FileTransferStore.shared().clear();
             Updater.cancelAgentUpdate(null);
         }
         BridgeService svc = instance;
@@ -253,16 +265,18 @@ public class BridgeService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        locales = getResources().getConfiguration().getLocales();
         createChannel();
         Notification notif = buildNotification(getString(R.string.status_standalone_starting));
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            startForeground(STATUS_NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         } else {
-            startForeground(1, notif);
+            startForeground(STATUS_NOTIFICATION_ID, notif);
         }
         running = true;
         BridgeState.update(bs -> bs.serviceRunning = true);
         instance = this;
+        Diagnostics.record(this, Diagnostics.Event.SERVICE_START);
         Prefs.getPairingCode(this);
         Prefs.webhookUrl(this);
         refreshPowerAndDataState(this);
@@ -275,12 +289,30 @@ public class BridgeService extends Service {
         Updater.onServiceStart(this);
         // Periodically sync Tailscale health & battery/data restrictions in the
         // background so alerts surface even when the user hasn't opened the app.
-        monitorScheduler.scheduleWithFixedDelay(() -> {
-            if (!running) return;
-            ControlClient.syncControl(getApplicationContext());
-            Updater.checkIfDue(getApplicationContext());
-        }, 1, 5, TimeUnit.MINUTES);
+        monitorScheduler.scheduleWithFixedDelay(this::sync, 1, 5, TimeUnit.MINUTES);
         refreshAlertNotification(this);
+    }
+
+    void sync() {
+        if (!running) return;
+        FileTransferStore.shared().purge();
+        PhoneAccessibilityService ax = PhoneAccessibilityService.instance;
+        if (ax != null) ax.images.size(); // drops what ran out
+        Context app = getApplicationContext();
+        // Counted here alone: the alert is refreshed at other moments too, which say nothing about time.
+        boolean seen = Prefs.accessibilitySeen(app);
+        BridgeState.update(bs -> bs.accessibilityMissed =
+                seen && PhoneAccessibilityService.instance == null ? bs.accessibilityMissed + 1 : 0);
+        ControlClient.syncControl(app);
+        Updater.checkIfDue(app);
+    }
+
+    /** Android connected the accessibility service: from now on its absence is worth an alert, and one that shows is over. */
+    static void accessibilityConnected(Context ctx) {
+        Prefs.setAccessibilitySeen(ctx, true);
+        boolean missed = BridgeState.get().accessibilityMissed > 0;
+        BridgeState.update(bs -> bs.accessibilityMissed = 0);
+        if (missed) refreshAlertNotification(ctx);
     }
 
     private void registerPowerReceivers() {
@@ -288,9 +320,16 @@ public class BridgeService extends Service {
             powerReceiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
+                    if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                        PhoneAccessibilityService.displayTurned(true);
+                        return;
+                    }
                     if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                        PhoneAccessibilityService.displayTurned(false);
                         PhoneAccessibilityService.releaseScreenHold();
                         PhoneAccessibilityService.clearScreenshotsNow();
+                        // Its clock stands still while the phone sleeps: it would be there when the owner is back.
+                        PhoneAccessibilityService.hideOverlayNow();
                         return;
                     }
                     refreshPowerAndDataState(context);
@@ -299,6 +338,7 @@ public class BridgeService extends Service {
             };
             IntentFilter filter = new IntentFilter();
             filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
             filter.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
             filter.addAction(ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED);
             if (Build.VERSION.SDK_INT >= 33) {
@@ -323,6 +363,12 @@ public class BridgeService extends Service {
             if (am == null) return;
             List<ApplicationExitInfo> exits = am.getHistoricalProcessExitReasons(getPackageName(), 0, 5);
             if (exits == null || exits.isEmpty()) return;
+            for (ApplicationExitInfo exit : exits) {
+                if (getPackageName().equals(exit.getProcessName())) {
+                    Diagnostics.lastExit(this, exit);
+                    break;
+                }
+            }
             ApplicationExitInfo latest = exits.get(0);
             long ts = latest.getTimestamp();
             SharedPreferences sp = getSharedPreferences(Prefs.PREFS, MODE_PRIVATE);
@@ -387,22 +433,17 @@ public class BridgeService extends Service {
             while (running) {
                 try (ServerSocket server = new ServerSocket(LOCAL_RPC_PORT, 16, InetAddress.getByName("127.0.0.1"))) {
                     rpcServer = server;
+                    BridgeState.update(bs -> bs.rpcListening = running);
                     reported = false;
                     Log.i(TAG, "Local RPC server listening on 127.0.0.1:" + LOCAL_RPC_PORT);
                     while (running) {
-                        Socket sock = server.accept();
-                        try {
-                            rpcPool.execute(() -> handleLocalHttp(sock));
-                        } catch (RuntimeException e) {
-                            try {
-                                sock.close();
-                            } catch (IOException ignored) {
-                            }
-                        }
+                        accepted(server.accept());
                     }
                 } catch (Exception e) {
                     if (!running) break;
+                    BridgeState.update(bs -> bs.rpcListening = false);
                     if (!reported) {
+                        Diagnostics.record(this, Diagnostics.Event.RPC_FAILED);
                         reported = true;
                         Log.e(TAG, "Local RPC server cannot listen on 127.0.0.1:" + LOCAL_RPC_PORT
                                 + " (is another app using the port?); retrying", e);
@@ -415,45 +456,126 @@ public class BridgeService extends Service {
         t.start();
     }
 
+    /** Gives one connection a thread. Android has none left when the memory is short: that costs this call, not the listener. */
+    void accepted(Socket sock) {
+        try {
+            rpcPool.execute(InputPauseGuard.atArrival(this, () -> handleLocalHttp(sock)));
+        } catch (RuntimeException | Error e) {
+            try {
+                sock.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
     private void handleLocalHttp(Socket sock) {
         try {
             sock.setSoTimeout(15000);
             localLink.serve(sock, (method, path, body) -> {
-                if (!"POST".equals(method) || !"/rpc".equals(path)) {
+                if (!"POST".equals(method) || !("/rpc".equals(path)
+                        || LocalLink.FILE_UPLOAD_PATH.equals(path) || LocalLink.FILE_DOWNLOAD_PATH.equals(path))) {
                     return new LocalLink.Answer(404, "{\"ok\":false,\"error\":\"not_found\"}".getBytes(StandardCharsets.UTF_8));
                 }
-                JSONObject resp = new JSONObject();
-                try {
-                    JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
-                    String action = req.optString("action", "");
-                    JSONObject params = req.optJSONObject("params");
-                    if (params == null) params = new JSONObject();
-                    long cap = "read_list".equals(action) ? LONG_BUDGET_MS : MAX_BUDGET_MS;
-                    long budget = Math.max(1000, Math.min(req.optLong("deadline_ms", MAX_BUDGET_MS), cap));
-                    String callerName = req.optString("caller_name", "");
-                    // Set here on every request, so a client cannot name another one in its arguments.
-                    params.put(RpcDispatcher.PARAM_CALLER_ID, req.optString("caller_id", ""));
-                    long leaseTtlMs = Math.max(0L, req.optLong("lease_ttl_ms", 0L));
-                    JSONObject result = rpc.dispatch(action, params, SystemClock.uptimeMillis() + budget, callerName, leaseTtlMs);
-                    resp.put("ok", true);
-                    resp.put("result", result);
-                    // tsfunnel passes it on to the client, next to a result.
-                    JSONObject update = Updater.noticeJson(this);
-                    if (update != null) resp.put("update_notice", update);
-                } catch (Exception e) {
-                    resp.put("ok", false);
-                    resp.put("error_code", "bad_request");
-                    resp.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
+                BridgeState.update(bs -> bs.rpcLastAt = System.currentTimeMillis());
+                if (LocalLink.FILE_UPLOAD_PATH.equals(path)) {
+                    return PhoneFiles.handleBinaryUpload(this, body);
                 }
-                return new LocalLink.Answer(200, resp.toString().getBytes(StandardCharsets.UTF_8));
+                if (LocalLink.FILE_DOWNLOAD_PATH.equals(path)) {
+                    return PhoneFiles.handleBinaryDownload(this, PhoneAccessibilityService.instance, body);
+                }
+                return handleRpc(rpc::dispatch, body);
             });
-        } catch (Exception e) {
+        } catch (Throwable e) { // an Error on this thread would end the process, and every client's call with it
             // The class name only: the message could quote the request.
             Log.e(TAG, "handleLocalHttp error: " + e.getClass().getSimpleName());
             try {
                 sock.close();
             } catch (IOException ignored) {
             }
+        }
+    }
+
+    /** {@link RpcDispatcher#dispatch}. */
+    interface Dispatcher {
+        JSONObject dispatch(String action, JSONObject p, long deadline, String callerName, long leaseTtlMs);
+    }
+
+    /**
+     * Runs one request of tsfunnel. ok:false says that nothing was run, and tsfunnel tells the client not_sent: so only
+     * a request that cannot be read gets it. Whatever fails later leaves open what became of an input, or is left out
+     * of an answer that is there already.
+     */
+    LocalLink.Answer handleRpc(Dispatcher dispatcher, byte[] body) throws JSONException {
+        JSONObject resp = new JSONObject(), result;
+        String action = "", coordsLayout;
+        boolean script, runs = false;
+        try {
+            JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            action = req.optString("action", "");
+            coordsLayout = req.optString("coords_layout", "");
+            JSONObject params = req.optJSONObject("params");
+            if (params == null) params = new JSONObject();
+            long cap = "read_list".equals(action) ? LONG_BUDGET_MS : MAX_BUDGET_MS;
+            long budget = Math.max(1000, Math.min(req.optLong("deadline_ms", MAX_BUDGET_MS), cap));
+            String callerName = req.optString("caller_name", "");
+            // Set here on every request, so a client cannot name another one in its arguments.
+            params.put(RpcDispatcher.PARAM_CALLER_ID, req.optString("caller_id", ""));
+            params.put(RpcDispatcher.PARAM_COORDS_LAYOUT, req.opt("coords_layout")); // null takes it out
+            params.put(RpcDispatcher.PARAM_COORDS_APPS, req.opt("coords_apps"));
+            ScreenLayout.reads(null, false);
+            ScreenLayout.readsApps(null);
+            ScreenLayout.appsBefore(null);
+            long leaseTtlMs = Math.max(0L, req.optLong("lease_ttl_ms", 0L));
+            script = req.has("script_epoch");
+            // Reject an old script even before the control sync reaches Go.
+            boolean old = script && req.getLong("script_epoch") != InputPauseGuard.capture(this).epoch;
+            if (script && !old) scriptAwake.hold(budget);
+            runs = !old;
+            result = old
+                    ? BridgeException.guarded("paused", "DroidPod was paused on the phone.").toJson(true)
+                    : dispatcher.dispatch(action, params, SystemClock.uptimeMillis() + budget, callerName, leaseTtlMs);
+        } catch (Throwable e) {
+            if (!runs) {
+                resp.put("ok", false);
+                resp.put("error_code", "bad_request");
+                resp.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
+                return new LocalLink.Answer(200, resp.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            result = RpcDispatcher.lost(action, e);
+            ScreenLayout.reads(null, false); // it shows nothing
+            coordsLayout = "";
+            script = false;
+        }
+        resp.put("ok", true);
+        resp.put("result", result);
+        try {
+            ScreenLayout.tell(resp, result, coordsLayout);
+            PhoneAccessibilityService ax = PhoneAccessibilityService.instance;
+            if (ax != null) ScreenLayout.tellApps(resp, result, script, ax::appsAfter);
+        } catch (Throwable e) {
+            Log.e(TAG, "layout of an answer", e);
+        }
+        try {
+            // tsfunnel passes it on to the client, next to a result.
+            JSONObject update = Updater.noticeJson(this);
+            if (update != null) resp.put("update_notice", update);
+        } catch (Throwable e) {
+            Log.e(TAG, "update notice of an answer", e);
+        }
+        JSONObject whole = result;
+        try {
+            return new LocalLink.Answer(200, resp.toString().getBytes(StandardCharsets.UTF_8), () -> brief(whole));
+        } catch (Throwable e) {
+            Log.e(TAG, "answer to " + action, e);
+            return new LocalLink.Answer(200, brief(whole));
+        }
+    }
+
+    private static byte[] brief(JSONObject result) {
+        try {
+            return new JSONObject().put("ok", true).put("result", RpcDispatcher.brief(result)).toString().getBytes(StandardCharsets.UTF_8);
+        } catch (JSONException impossible) {
+            throw new AssertionError(impossible);
         }
     }
 
@@ -468,7 +590,10 @@ public class BridgeService extends Service {
         UiStrings strings = AndroidStrings.of(this);
         BridgeState.update(bs -> out[0] = TsEvents.apply(bs, event, tailnetOnly, elapsedNow, strings));
         if (out[0].status != null) updateStatus(out[0].status);
+        Diagnostics.event(this, event);
         if (out[0].refreshAlert) refreshAlertNotification(this);
+        // A pause or resume made while the process was starting could not be told to it.
+        if (running && event.startsWith("CONTROL_LISTENING=")) ControlClient.pollControl(this);
     }
 
     private void createChannel() {
@@ -521,17 +646,21 @@ public class BridgeService extends Service {
             PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
             boolean batteryOk = pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
 
-            Alerts.Alert alert = Alerts.pick(BridgeState.get(), setupDone, batteryOk,
+            Alerts.Alert alert = Alerts.pick(BridgeState.get(), setupDone, batteryOk, AccessibilityMonitor.unbound(ctx),
                     System.currentTimeMillis() / 1000L, AndroidStrings.of(ctx));
             if (alert == null) {
-                if (!lastAlertKey.isEmpty()) {
+                if (!"".equals(lastAlertKey)) {
                     lastAlertKey = "";
                     nm.cancel(ALERT_NOTIFICATION_ID);
                 }
                 return;
             }
-            if (alert.key.equals(lastAlertKey)) return;
+            // The same trouble in other words, such as a switch the owner has turned since: said without a sound, and
+            // only where the alert still stands. One that was put away stays away.
+            boolean same = alert.key.equals(lastAlertKey);
+            if (same && (alert.body.equals(lastAlertBody) || !alertShown(nm))) return;
             lastAlertKey = alert.key;
+            lastAlertBody = alert.body;
 
             Notification.Builder b = Build.VERSION.SDK_INT >= 26
                     ? new Notification.Builder(ctx, ALERT_CHANNEL_ID)
@@ -542,11 +671,19 @@ public class BridgeService extends Service {
                     .setSmallIcon(R.drawable.ic_stat_droidpod)
                     .setContentIntent(launchMainIntent(ctx))
                     .setAutoCancel(true)
+                    .setOnlyAlertOnce(same)
                     .build();
             nm.notify(ALERT_NOTIFICATION_ID, notification);
         } catch (Exception e) {
             Log.w(TAG, "refreshAlertNotification failed: " + e.getClass().getSimpleName());
         }
+    }
+
+    private static boolean alertShown(NotificationManager nm) {
+        for (StatusBarNotification n : nm.getActiveNotifications()) {
+            if (n.getId() == ALERT_NOTIFICATION_ID) return true;
+        }
+        return false;
     }
 
     void updateStatus(String status) {
@@ -561,7 +698,7 @@ public class BridgeService extends Service {
         if (nm != null) {
             String status = BridgeState.get().lastStatus;
             if ("Starting…".equals(status)) status = getString(R.string.status_starting);
-            nm.notify(1, buildNotification(Prefs.isPaused(this) ? getString(R.string.status_paused) : status));
+            nm.notify(STATUS_NOTIFICATION_ID, buildNotification(Prefs.isPaused(this) ? getString(R.string.status_paused) : status));
         }
     }
 
@@ -583,6 +720,10 @@ public class BridgeService extends Service {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        // Every fold and rotation comes here too: what the owner has swiped away stays away then.
+        LocaleList now = getResources().getConfiguration().getLocales();
+        if (now.equals(locales)) return;
+        locales = now;
         // Re-post channels, status and alert notifications in the new locale.
         createChannel();
         lastAlertKey = "";
@@ -597,12 +738,15 @@ public class BridgeService extends Service {
         if (instance == this) instance = null;
         BridgeState.update(bs -> {
             bs.serviceRunning = false;
+            bs.rpcListening = false;
             bs.clientCount = -1;
             bs.funnelReady = false;
         });
+        PhoneAccessibilityService.dismissBlackScreenNow();
         PhoneAccessibilityService.releaseScreenHold();
         LegacyScreenCapture.release(this);
         PhoneAccessibilityService.clearScreenshotsNow();
+        FileTransferStore.shared().clear();
         supervisor.unregisterNetworkCallback();
         if (powerReceiver != null) {
             try {
@@ -617,6 +761,7 @@ public class BridgeService extends Service {
             if (rpcServer != null) rpcServer.close();
         } catch (Exception ignored) {
         }
+        Diagnostics.record(this, Diagnostics.Event.SERVICE_STOP);
         rpcPool.shutdownNow();
         super.onDestroy();
     }

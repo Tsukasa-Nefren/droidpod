@@ -47,6 +47,11 @@ final class TestApp {
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         Locale.setDefault(Locale.US);
         settle();
+        FileTransferStore.shared().resetForTest();
+        NotificationBridgeService.restartOperationsForTest();
+        ClosingPages.ownPage(false);
+        InboxStore.clear(app());
+        GallerySave.setDownloadsStoreForTest(null);
         prefs().edit().clear().putString(Prefs.KEY_PAIRING_CODE, PAIRING_CODE).commit();
         BridgeState.update(e -> {
             e.funnelReady = false;
@@ -60,6 +65,9 @@ final class TestApp {
             e.certProvisioningSince = 0L;
             e.certError = "";
             e.serviceRunning = false;
+            e.controlCheckedAt = e.controlOkAt = e.childStartedAt = e.rpcLastAt = 0;
+            e.controlResult = null;
+            e.hasListenerSample = e.childFunnel = e.rpcListening = false;
             e.tsOnline = true;
             e.tsBackendState = "";
             e.tsKeyExpired = false;
@@ -68,6 +76,7 @@ final class TestApp {
             e.powerSaveMode = false;
             e.backgroundDataRestricted = false;
             e.recentBackgroundKillNotice = "";
+            e.accessibilityMissed = 0;
             e.clientCount = -1;
             e.ownerSessionCount = -1;
             e.clientNames = "";
@@ -76,6 +85,11 @@ final class TestApp {
             e.pairingFailures = 0;
             e.webhookLast = "";
             e.webhookLastOk = true;
+            e.scriptPolicy = e.effectiveScriptPolicy = "";
+            e.tempPolicyUntil = 0L;
+            e.savedScripts = Collections.<BridgeState.SavedScript>emptyList();
+            e.activityLastAt = 0L;
+            e.activityLastClient = "";
             e.updateLatest = "";
             e.updateCheckedAt = 0L;
             e.updateChecking = false;
@@ -91,18 +105,22 @@ final class TestApp {
         // No test may reach GitHub.
         ReflectionHelpers.setStaticField(Updater.class, "net", new FakeReleases());
         LegacyScreenCapture.setBackendForTest(null);
-        ReflectionHelpers.setStaticField(BridgeService.class, "lastAlertKey", "");
+        ReflectionHelpers.setStaticField(BridgeService.class, "lastAlertKey", null);
         ReflectionHelpers.setStaticField(BridgeService.class, "instance", null);
         ReflectionHelpers.setStaticField(ControlClient.class, "webhookLastAt", -1L);
         InputLocks locks = ReflectionHelpers.getStaticField(RpcDispatcher.class, "inputLocks");
         locks.clear();
+        ReflectionHelpers.<java.util.Set<?>>getStaticField(RpcDispatcher.class, "apart").clear();
+        ReflectionHelpers.setStaticField(RpcDispatcher.class, "directFirst", false);
         ReflectionHelpers.setStaticField(Prefs.class, "pairingCodePattern", null);
         ReflectionHelpers.setStaticField(Prefs.class, "webhookRedactions", new String[0]);
         ReflectionHelpers.<java.util.Map<?, ?>>getStaticField(NotificationBridgeService.class, "shownByKey").clear();
         ReflectionHelpers.setStaticField(NotificationBridgeService.class, "protectedTexts", Collections.<String>emptySet());
+        ReflectionHelpers.setStaticField(NotificationBridgeService.class, "known", GuardRows.Known.NOTHING);
         Collection<?> journal = ReflectionHelpers.getStaticField(RpcDispatcher.class, "journal");
         synchronized (journal) {
             journal.clear();
+            ReflectionHelpers.setStaticField(RpcDispatcher.class, "journalCut", false);
         }
         PhoneAccessibilityService.lastPackage = "";
         allow(false, false, false, false);
@@ -117,6 +135,7 @@ final class TestApp {
                 accessibility ? Robolectric.buildService(PhoneAccessibilityService.class).get() : null;
         NotificationBridgeService.instance =
                 listener ? Robolectric.buildService(NotificationBridgeService.class).get() : null;
+        ReflectionHelpers.setStaticField(NotificationBridgeService.class, "listening", listener);
         setListenerGranted(listener);
         PowerManager pm = (PowerManager) app().getSystemService(Context.POWER_SERVICE);
         shadowOf(pm).setIgnoringBatteryOptimizations(app().getPackageName(), battery);
@@ -132,6 +151,7 @@ final class TestApp {
                 (NotificationManager) app().getSystemService(Context.NOTIFICATION_SERVICE);
         shadowOf(nm).setNotificationListenerAccessGranted(
                 new ComponentName(app(), NotificationBridgeService.class), granted);
+        ReflectionHelpers.setStaticField(NotificationBridgeService.class, "granted", null);
     }
 
     /** The secret the app shares with tsfunnel in this process. */
@@ -142,8 +162,8 @@ final class TestApp {
     /** The threads MainActivity starts for a call that blocks; it names each of them. */
     private static final String[] ACTIVITY_THREADS = {
         "droidpod-revoke-one", "droidpod-revoke", "droidpod-pairing-unlock", "droidpod-webhook-test",
-        "droidpod-script-policy", "droidpod-script-code", "droidpod-script-update", "droidpod-script-delete",
-        "droidpod-activity", "droidpod-activity-clear", "droidpod-guard-apps"
+        "droidpod-script-stop", "droidpod-script-policy", "droidpod-script-code", "droidpod-script-update", "droidpod-script-delete",
+        "droidpod-activity", "droidpod-activity-clear", "droidpod-guard-apps", "droidpod-funnel-check"
     };
 
     /**

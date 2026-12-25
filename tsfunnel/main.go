@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -91,6 +93,8 @@ type App struct {
 	// immediately, without restarting the Funnel.
 	pairingCode func() (string, error)
 	now         func() time.Time
+	// asleep is added to now for the leases alone (see suspended).
+	asleep func() time.Duration
 
 	// Pairing attempts are limited globally, not per remote address: Funnel
 	// traffic arrives through Tailscale's ingress, and a per-IP limit would
@@ -101,13 +105,21 @@ type App struct {
 
 	// bodyTimeout is how long a request body may take to arrive.
 	bodyTimeout time.Duration
+	// eventStreams counts the event streams open now (see maxEventStreams).
+	eventStreams atomic.Int32
 
 	// paused is the kill switch set from the Android app: while it is on,
 	// /mcp, new authorizations and token requests are all refused.
-	paused atomic.Bool
+	paused     atomic.Bool
+	pauseEpoch atomic.Int64
 
 	webhooks *webhookSender
 	lease    *screenLease
+	uses     screenUses
+	// layouts is how each agent saw the phone last, by agentKey, and by client
+	// id the memory of the one that called last.
+	layoutsMu sync.Mutex
+	layouts   map[string]*layoutMemory
 	// scripts are the saved scripts (scripts.json next to the state file).
 	scripts *scriptStore
 	// activity is the owner's record of tool calls and access changes
@@ -129,11 +141,19 @@ type App struct {
 	authGen atomic.Uint64
 	// runs are the in-flight MCP requests and scripts, by client, so Revoke
 	// All and Revoke stop them where they stand.
-	runsMu   sync.Mutex
-	runs     map[uint64]activeRun
-	runSeq   uint64
-	net      *networkManager
-	watchdog atomic.Pointer[tsWatchdog]
+	runsMu         sync.Mutex
+	runs           map[uint64]activeRun
+	runSeq         uint64
+	calls          map[callKey]map[uint64]context.CancelCauseFunc // tools/call requests still running; runsMu
+	net            *networkManager
+	watchdog       atomic.Pointer[tsWatchdog]
+	transport      atomic.Pointer[transportStats]
+	funnelMode     bool
+	checkingFunnel atomic.Bool
+	// probing is held during a check of the public path, stopProbing ends the
+	// one the watchdog makes.
+	probing     sync.Mutex
+	stopProbing atomic.Pointer[context.CancelFunc]
 }
 
 func randomB64(n int) string {
@@ -248,10 +268,13 @@ func newApp(stateDir, localRPCURL, localSecret string) *App {
 		httpClient:     &http.Client{Timeout: phoneRPCTimeout},
 		longHTTPClient: &http.Client{Timeout: longPhoneRPCTimeout},
 		now:            time.Now,
+		asleep:         suspended,
 		bodyTimeout:    publicBodyTimeout,
 		approvals:      make(map[string]*approvalRequest),
 		csrfKey:        make([]byte, 32),
+		layouts:        make(map[string]*layoutMemory),
 		runs:           make(map[uint64]activeRun),
+		calls:          make(map[callKey]map[uint64]context.CancelCauseFunc),
 	}
 	a.authGen.Store(1)
 	_, _ = rand.Read(a.csrfKey)
@@ -259,7 +282,8 @@ func newApp(stateDir, localRPCURL, localSecret string) *App {
 	a.activity = newActivityLog(filepath.Join(stateDir, activityFileName), func() time.Time { return a.now() })
 	a.pairingCode = a.fetchPairingCode
 	a.webhooks = newWebhookSender(a.isPaused)
-	a.lease = newScreenLease(func() time.Time { return a.now() })
+	a.lease = newScreenLease(func() time.Time { return a.now().Add(a.asleep()) })
+	a.lease.wall = func() time.Time { return a.now() }
 	a.net = newNetworkManager(func() time.Time { return a.now() })
 	a.loadState()
 	return a
@@ -279,8 +303,9 @@ var nullRequest *http.Request = nil
 
 func setCORS(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, X-Filename, X-Sha256")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Expose-Headers", sessionHeader)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -308,7 +333,7 @@ func (a *App) authenticateBearer(r *http.Request) (rpcCaller, bool) {
 	if rec.ExpiresAt > 0 && a.now().UnixMilli() > rec.ExpiresAt {
 		return rpcCaller{}, false
 	}
-	caller := rpcCaller{ClientID: rec.ClientID, Scope: rec.Scope, TokenHash: tokenHash(tok), AuthGen: a.authGen.Load()}
+	caller := rpcCaller{ClientID: rec.ClientID, Scope: rec.Scope, TokenHash: tokenHash(tok), AuthGen: a.authGen.Load(), Session: sessionOf(r)}
 	if c, ok := a.state.Clients[rec.ClientID]; ok {
 		caller.ClientName = c.ClientName
 	}
@@ -366,6 +391,13 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if a.handleMCP(w, r) {
 			return
 		}
+	case "/files":
+		a.handleFileUpload(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/files/") {
+		a.handleFileDownload(w, r)
+		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/approve/") {
 		a.handleApprove(w, r)
@@ -391,8 +423,42 @@ func classifyStartError(err error) string {
 	return "start_failed"
 }
 
+// Android can replace the app without calling Service.onDestroy. A quiet
+// child could otherwise keep the control port and the same tsnet identity
+// until its next log write. Only the app keeps stdin open as a lifetime pipe.
+func watchSupervisor() {
+	if os.Getenv("DROIDPOD_SUPERVISED") == "1" {
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(0)
+		}()
+	}
+}
+
+// phoneZone is the time zone of the phone. Go does not look for it on Android
+// and takes UTC: new Date() in a script would give another hour, and for a part
+// of each day another day. minutes is the phone's offset now, for a zone that Go
+// finds no rules for.
+func phoneZone(name, minutes string) *time.Location {
+	if name != "" && name != "Local" { // LoadLocation takes "" for UTC
+		if loc, err := time.LoadLocation(name); err == nil {
+			return loc
+		}
+	}
+	if m, err := strconv.Atoi(minutes); err == nil && m >= -18*60 && m <= 18*60 {
+		return time.FixedZone(name, m*60)
+	}
+	return nil
+}
+
 func main() {
+	// First of all, and never again: whatever runs may read time.Local.
+	if loc := phoneZone(os.Getenv("DROIDPOD_TIME_ZONE"), os.Getenv("DROIDPOD_UTC_OFFSET_MIN")); loc != nil {
+		time.Local = loc
+	}
+	watchSupervisor()
 	setupAndroidNetworkEnv()
+	useAppName(os.Getenv("DROIDPOD_NAME"))
 
 	hostname := os.Getenv("TS_HOSTNAME")
 	if hostname == "" {
@@ -420,8 +486,12 @@ func main() {
 	emit("MODE=%s", mode)
 
 	app := newApp(stateDir, localRPC, localSecret)
+	app.funnelMode = mode == modeFunnel
+	app.lease.born = app.lease.wall().UnixMilli()
 	// The app passes the persisted kill-switch state, so a restart of this
 	// process never silently resumes a paused server.
+	epoch, _ := strconv.ParseInt(os.Getenv("DROIDPOD_PAUSE_EPOCH"), 10, 64)
+	app.pauseEpoch.Store(epoch)
 	app.setPaused(os.Getenv("DROIDPOD_PAUSED") == "1")
 
 	// Started before the tailnet login, which can block for hours: the app
@@ -485,6 +555,8 @@ func main() {
 
 	serveErr := make(chan error, 2)
 	public := limitListener(ln, maxPublicConns)
+	// Publish only once the listener and publicBase are both set.
+	app.transport.Store(&public.stats)
 	go func() { serveErr <- newPublicServer(app).Serve(public) }()
 
 	// Monitor runtime Tailscale health: detect key expiry / NeedsLogin,
@@ -492,6 +564,7 @@ func main() {
 	// still fails so BridgeService brings up a clean session.
 	watchdogCtx, watchdogCancel := context.WithCancel(context.Background())
 	defer watchdogCancel()
+	go public.stats.report(watchdogCtx)
 	wd := newTSWatchdog(
 		app.now,
 		app.net.isOnline,
@@ -505,18 +578,25 @@ func main() {
 			_ = public.Close()
 		},
 	)
+	wd.asleep = app.asleep
+	wd.lastContact = public.stats.lastContact
+	var ready atomic.Bool
+	wd.public = newPublicCheck(app, wd, &public.stats, &ready, filepath.Join(stateDir, funnelRestartsFile))
 	app.watchdog.Store(wd)
 	go wd.run(watchdogCtx, lc, watchdogPollInterval)
 
 	// Provision the Let's Encrypt cert up front so the first client request
 	// does not stall on ACME, and so the app can show progress meanwhile.
+	certNow := func() time.Time { return app.now().Add(app.asleep()) }
 	go func() {
 		warmCert(lc, dnsName, app.net.certWakeCh())
+		go keepCertFresh(watchdogCtx, certNow, time.Tick(time.Minute), app.net.isOnline, certLookup(lc, dnsName))
 		if mode == modeTailnet {
 			emit("READY Tailnet-only listening on %s/mcp", app.publicBase)
 		} else {
 			emit("READY Funnel listening on %s/mcp", app.publicBase)
 		}
+		ready.Store(true)
 	}()
 
 	if err := <-serveErr; err != nil {
@@ -530,8 +610,9 @@ func main() {
 // instead of exiting, which would tear the tsnet node down every few seconds.
 func listenFunnel(srv *tsnet.Server, lc *local.Client) net.Listener {
 	lastMsg := ""
+	cfg := funnelTLSConfig(lc.GetCertificate)
 	for {
-		ln, err := srv.ListenFunnel("tcp", ":443")
+		ln, err := srv.ListenFunnel("tcp", ":443", tsnet.FunnelTLSConfig(cfg))
 		if err == nil {
 			emit("FUNNEL_LISTENING")
 			return ln
@@ -609,6 +690,7 @@ const (
 	certInitialBackoff  = 15 * time.Second
 	certMaxBackoff      = 10 * time.Minute
 	certWakeMinInterval = 5 * time.Second
+	certRefreshInterval = 24 * time.Hour
 	certMaxErrorLen     = 200
 )
 
@@ -664,17 +746,44 @@ func warmCert(lc *local.Client, domain string, wake <-chan struct{}) {
 	warmCertLoop(
 		context.Background(),
 		domain,
-		func(ctx context.Context) error {
-			cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-			defer cancel()
-			_, _, err := lc.CertPair(cctx, domain)
-			return err
-		},
+		certLookup(lc, domain),
 		wake,
 		certInitialBackoff,
 		certMaxBackoff,
 		certWakeMinInterval,
 	)
+}
+
+// certLookup asks for the certificate the way a TLS handshake does. When it is
+// due for renewal, that also starts the renewal.
+func certLookup(lc *local.Client, domain string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+		_, _, err := lc.CertPair(cctx, domain)
+		return err
+	}
+}
+
+// keepCertFresh asks for the certificate once a day. Nothing else renews it on
+// a phone nobody connects to, and with an expired one the next client would
+// run into a timeout. now counts the time asleep.
+func keepCertFresh(ctx context.Context, now func() time.Time, tick <-chan time.Time, online func() bool, lookup func(context.Context) error) {
+	last := now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick:
+		}
+		if now().Sub(last) < certRefreshInterval || !online() {
+			continue
+		}
+		last = now()
+		if lookup(ctx) != nil {
+			log.Print("[Cert] The daily certificate lookup failed")
+		}
+	}
 }
 
 func warmCertLoop(

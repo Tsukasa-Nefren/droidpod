@@ -67,6 +67,10 @@ func TestScreenLeaseControlBlocksOtherClientAndExpires(t *testing.T) {
 		t.Errorf("busy result missing hint: %s", text)
 	}
 
+	if text, isErr = callTool(t, app, ctxB, "phone_share", map[string]any{"app": "Notes", "text": "hi"}); !isErr || decode(t, text)["error_code"] != "busy" {
+		t.Errorf("Bot B phone_share should be rejected as busy: %s", text)
+	}
+
 	readCalls := []struct {
 		tool string
 		args map[string]any
@@ -100,6 +104,8 @@ func TestScreenLeaseControlBlocksOtherClientAndExpires(t *testing.T) {
 		{"phone_list_apps", nil},
 		{"phone_notifications", nil},
 		{"phone_reply_notification", map[string]any{"reply_key": "k~1", "message": "hi"}},
+		{"phone_notification_action", map[string]any{"notification_key": "k~1", "action": "dismiss"}},
+		{"phone_files", map[string]any{"action": "copy", "source": "file_example", "destination": "gallery"}},
 	}
 	for _, nc := range nonScreenCalls {
 		if nText, nErr := callTool(t, app, ctxB, nc.tool, nc.args); nErr {
@@ -126,6 +132,19 @@ func TestScreenLeaseControlBlocksOtherClientAndExpires(t *testing.T) {
 	if leaseA["mine"] != true {
 		t.Errorf("screen_lease.mine for Bot A = %v, want true", leaseA["mine"])
 	}
+	// Bot A's own calls renew it, so it is told of no end; one of a phone_lock it is.
+	callTool(t, app, ctxA, "phone_lock", map[string]any{"action": "acquire", "ttl_ms": 60000})
+	stAText, _ = callTool(t, app, ctxA, "phone_status", nil)
+	leaseA = decode(t, stAText)["screen_lease"].(map[string]any)
+	own := map[any]any{}
+	for _, l := range decode(t, stAText)["locks"].([]any) {
+		l := l.(map[string]any)
+		own[l["kind"]] = l["expires_in_ms"]
+	}
+	if leaseA["expires_in_ms"] != nil || len(own) != 2 || own["lease"] != nil || own["session"] != float64(60000) {
+		t.Errorf("Bot A is told of the end of its lease %v, or not of its lock: %v", leaseA, own)
+	}
+	callTool(t, app, ctxA, "phone_lock", map[string]any{"action": "release"})
 
 	// Sliding TTL: Bot A acts again at t=25s, extending the lease to t=55s.
 	clock.t = clock.t.Add(20 * time.Second)
@@ -149,7 +168,7 @@ func TestScreenLeaseControlBlocksOtherClientAndExpires(t *testing.T) {
 	if _, hasLease := decode(t, stFreeText)["screen_lease"]; hasLease {
 		t.Errorf("expired lease should not appear in phone_status: %s", stFreeText)
 	}
-	if text, isErr := callTool(t, app, ctxB, "phone_click", map[string]any{"text": "Go"}); isErr {
+	if text, isErr := callTool(t, app, ctxB, "phone_open_app", map[string]any{"app": "Go"}); isErr {
 		t.Fatalf("Bot B should acquire lease after expiry: %s", text)
 	}
 	stAfterText, _ := callTool(t, app, ctxA, "phone_status", nil)
@@ -348,6 +367,9 @@ func TestHTTPMultiBotScreenLeaseEndToEnd(t *testing.T) {
 
 	postTool := func(token, name string, args map[string]any) (map[string]any, bool) {
 		t.Helper()
+		if args == nil {
+			args = map[string]any{}
+		}
 		payload, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -605,7 +627,7 @@ func TestReleaseLeavesACallInFlightAlone(t *testing.T) {
 	if finish(true) {
 		t.Error("the release took the screen from a client that went on using it")
 	}
-	if snap := lease.snapshot("client_a"); snap == nil || snap.InFlight || *snap.ExpiresInMs != 30_000 {
+	if snap := lease.snapshot(""); snap == nil || snap.InFlight || *snap.ExpiresInMs != 30_000 {
 		t.Fatalf("lease after the release = %+v", snap)
 	}
 
@@ -630,7 +652,7 @@ func TestReleaseLeavesACallInFlightAlone(t *testing.T) {
 	if finish(false) {
 		t.Error("released although the phone did not agree")
 	}
-	if snap := lease.snapshot("client_b"); snap == nil || snap.InFlight || *snap.ExpiresInMs != 1 {
+	if snap := lease.snapshot(""); snap == nil || snap.InFlight || *snap.ExpiresInMs != 1 {
 		t.Fatalf("lease after a release that failed = %+v", snap)
 	}
 	clock.t = clock.t.Add(time.Millisecond)

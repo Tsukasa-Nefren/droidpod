@@ -43,7 +43,7 @@ final class GuardAppList {
         }
     }
 
-    private final List<Row> rows;
+    final List<Row> rows;
     private final Set<String> installed;
     /**
      * Package -> name of what is on screen whatever app is open: the system
@@ -62,7 +62,7 @@ final class GuardAppList {
     /** Reads the installed apps. Slow: it loads every app's name. */
     static GuardAppList load(Context ctx) {
         PackageManager pm = ctx.getPackageManager();
-        SensitiveApps list = Prefs.sensitiveApps(ctx);
+        SensitiveApps list = Prefs.savedSensitiveApps(ctx);
         Map<String, String> everywhere = everywhere(ctx);
 
         Set<String> installed = new HashSet<>();
@@ -84,6 +84,8 @@ final class GuardAppList {
         List<Row> listed = new ArrayList<>();
         List<Row> others = new ArrayList<>();
         for (Map.Entry<String, String> app : launchable.entrySet()) {
+            // Always protected: nothing to choose.
+            if (Edition.isOther(app.getKey())) continue;
             Row row = new Row(app.getKey(), app.getValue());
             if (list.covers(row.entry) || saved.contains(row.entry)) listed.add(row);
             else if (!everywhere.containsKey(row.entry)) others.add(row);

@@ -13,7 +13,8 @@ import java.util.regex.Pattern;
  * notifications are neither listed nor answered.
  *
  * <p>An entry is a full package name, or a prefix ending in {@code .*} that
- * covers the package of that name and everything below it. Only the phone owner's saved rules apply.
+ * covers the package of that name and everything below it. Only the phone owner's saved rules apply, and
+ * {@link Edition#isOther another DroidPod} is always covered.
  */
 final class SensitiveApps {
     private static final Pattern ENTRY =
@@ -105,6 +106,7 @@ final class SensitiveApps {
     /** Whether pkg is protected. An app the owner added by name stays protected whatever else is saved. */
     boolean covers(String pkg) {
         if (pkg == null || pkg.isEmpty()) return false;
+        if (Edition.isOther(pkg)) return true;
         return added.contains(pkg) || (!allowed.contains(pkg) && coveredByPrefix(pkg));
     }
 

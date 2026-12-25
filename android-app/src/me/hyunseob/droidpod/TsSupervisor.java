@@ -7,6 +7,7 @@ import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.util.Log;
 import java.io.BufferedReader;
 import java.io.File;
@@ -17,7 +18,9 @@ import java.nio.file.Files;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
@@ -50,6 +53,7 @@ final class TsSupervisor {
                 try {
                     File bin = new File(svc.getApplicationInfo().nativeLibraryDir, "libtsfunnel.so");
                     if (!bin.exists()) {
+                        Diagnostics.record(svc, Diagnostics.Event.CHILD_FAILED);
                         svc.updateStatus(svc.getString(R.string.status_missing_binary, bin.getAbsolutePath()));
                         BridgeService.sleepMs(5000);
                         continue;
@@ -84,6 +88,10 @@ final class TsSupervisor {
                     ProcessBuilder pb = new ProcessBuilder(bin.getAbsolutePath());
                     pb.redirectErrorStream(true);
                     Map<String, String> env = pb.environment();
+                    // Keep ProcessBuilder's stdin pipe open for the child's lifetime.
+                    // Its EOF tells tsfunnel that Android has ended this app process.
+                    env.put("DROIDPOD_SUPERVISED", "1");
+                    env.put("DROIDPOD_NAME", Edition.NAME);
                     env.put("TS_HOSTNAME", hostname);
                     env.put("TS_STATE_DIR", stateDir.getAbsolutePath());
                     env.put("LOCAL_RPC_URL", "http://127.0.0.1:" + BridgeService.LOCAL_RPC_PORT + "/rpc");
@@ -91,8 +99,14 @@ final class TsSupervisor {
                     env.put("LOCAL_CONTROL_ADDR", "127.0.0.1:" + BridgeService.LOCAL_CONTROL_PORT);
                     env.put("TS_MODE", mode);
                     // The kill switch has to hold across every restart of the child.
-                    if (Prefs.isPaused(svc)) env.put("DROIDPOD_PAUSED", "1");
+                    InputPauseGuard pause = InputPauseGuard.capture(svc);
+                    env.put("DROIDPOD_PAUSE_EPOCH", Long.toString(pause.epoch));
+                    if (pause.pausedAtArrival) env.put("DROIDPOD_PAUSED", "1");
                     else env.remove("DROIDPOD_PAUSED");
+                    // Go does not know the phone's time zone; scripts ask for the hour and the day.
+                    TimeZone zone = TimeZone.getDefault();
+                    env.put("DROIDPOD_TIME_ZONE", zone.getID());
+                    env.put("DROIDPOD_UTC_OFFSET_MIN", Integer.toString(zone.getOffset(System.currentTimeMillis()) / 60_000));
                     env.put("HOME", svc.getFilesDir().getAbsolutePath());
                     env.put("TMPDIR", svc.getCacheDir().getAbsolutePath());
                     NetworkSnapshot netSnap = snapshotActiveNetwork(svc);
@@ -120,17 +134,37 @@ final class TsSupervisor {
                     svc.updateStatus(svc.getString(R.string.status_starting_hostname, hostname));
                     Log.i(TAG, "Launching " + bin.getAbsolutePath() + " hostname=" + hostname + " mode=" + mode);
                     Process proc = pb.start();
-                    boolean abortForReset;
+                    long started = System.currentTimeMillis();
+                    boolean outdated;
                     synchronized (tsProcessLock) {
                         tsProcess = proc;
-                        abortForReset = Prefs.isPendingTsReset(svc);
-                        if (abortForReset) {
+                        // Whoever changed a setting after it was read above found no process to stop.
+                        outdated = !svc.running || Prefs.isPendingTsReset(svc)
+                                || !mode.equals(Prefs.networkMode(svc))
+                                || !hostname.equals(sp.getString(Prefs.KEY_HOSTNAME, Prefs.DEFAULT_HOSTNAME))
+                                || !Objects.equals(authKey, sp.getString(Prefs.KEY_AUTHKEY, ""));
+                        if (outdated) {
                             try {
                                 proc.destroy();
                             } catch (Exception ignored) {
                             }
                         }
                     }
+
+                    if (outdated) {
+                        proc.waitFor();
+                        continue; // at once, with what the settings say now
+                    }
+
+                    BridgeState.update(bs -> {
+                        bs.childStartedAt = started;
+                        bs.childFunnel = Prefs.MODE_FUNNEL.equals(mode);
+                        bs.controlCheckedAt = bs.controlOkAt = 0;
+                        bs.controlResult = null;
+                        bs.hasListenerSample = false;
+                    });
+                    Diagnostics.record(svc, Prefs.MODE_FUNNEL.equals(mode)
+                            ? Diagnostics.Event.FUNNEL_START : Diagnostics.Event.TAILNET_START);
 
                     try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                         String line;
@@ -147,21 +181,27 @@ final class TsSupervisor {
                         }
                     }
                     int code = proc.waitFor();
+                    Diagnostics.record(svc, code == 0 ? Diagnostics.Event.CHILD_EXIT : Diagnostics.Event.CHILD_ERROR);
                     synchronized (tsProcessLock) {
                         if (tsProcess == proc) tsProcess = null;
                     }
                     BridgeState.update(bs -> {
+                        if (bs.childStartedAt == started) bs.childStartedAt = 0;
                         bs.funnelReady = false;
                         bs.certProvisioning = false;
                         bs.certProvisioningSince = 0L;
                         bs.certError = "";
                     });
-                    if (abortForReset || Prefs.isPendingTsReset(svc)) {
+                    if (Prefs.isPendingTsReset(svc)) {
                         continue;
                     }
                     svc.updateStatus(svc.getString(R.string.status_ts_stopped, code));
                 } catch (Exception e) {
-                    BridgeState.update(bs -> bs.funnelReady = false);
+                    BridgeState.update(bs -> {
+                        bs.funnelReady = false;
+                        bs.childStartedAt = 0;
+                    });
+                    Diagnostics.record(svc, Diagnostics.Event.CHILD_FAILED);
                     Log.e(TAG, "tsfunnel supervisor error", e);
                     svc.updateStatus(svc.getString(R.string.status_supervisor_error, e.getMessage()));
                 }
@@ -277,6 +317,23 @@ final class TsSupervisor {
             sb.append(s);
         }
         return sb.toString();
+    }
+
+    /**
+     * Whether all of the internet goes through a VPN app, as with a Tailscale exit node: then this phone is offline
+     * whenever the other end is, with a Wi-Fi that works. A VPN that takes only its own addresses does not count.
+     */
+    static boolean onlyThroughVpn(Context ctx) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            Network active = cm.getActiveNetwork();
+            NetworkCapabilities caps = active == null ? null : cm.getNetworkCapabilities(active);
+            if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false;
+            LinkProperties lp = cm.getLinkProperties(active);
+            if (lp != null) for (RouteInfo r : lp.getRoutes()) if (r.isDefaultRoute()) return true;
+        } catch (RuntimeException ignored) {
+        }
+        return false;
     }
 
     private static NetworkSnapshot snapshotActiveNetwork(Context ctx) {

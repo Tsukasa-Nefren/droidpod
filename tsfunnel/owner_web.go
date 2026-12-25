@@ -76,9 +76,7 @@ func loginForm(cat *catalog, action, errMsg string) string {
 	return "<p>" + esc(cat.T("owner_login_intro")) + "</p><br>\n" + errBox(errMsg) +
 		`<form method="POST" action="` + esc(action) + `" autocomplete="off">
 <input type="hidden" name="login" value="1">
-<label for="pairing_code">` + esc(cat.T("label_pairing_code")) + `</label>
-<input type="text" id="pairing_code" name="pairing_code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" placeholder="000 000" required autofocus>
-<p class="hint">` + esc(cat.T("pairing_code_hint")) + `</p>
+` + pairingCodeField(cat, true) + `
 <button type="submit">` + esc(cat.T("owner_btn_sign_in")) + `</button></form>`
 }
 

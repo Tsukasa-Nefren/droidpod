@@ -62,6 +62,9 @@ func (u *updateNotices) take(clientID string, now time.Time) *updateNotice {
 	return n
 }
 
+// updateNoticeReadOnly is for a client that cannot install it. useAppName puts the app's name into it.
+var updateNoticeReadOnly = "This connection can only read, so let the user know; they can update in the DroidPod app."
+
 // addUpdateNotice appends the notice to a successful tool result.
 func (a *App) addUpdateNotice(ctx context.Context, tool string, answer map[string]any) {
 	// phone_status has it in its update field, and phone_update is the answer to it.
@@ -81,7 +84,7 @@ func (a *App) addUpdateNotice(ctx context.Context, tool string, answer map[strin
 	text := fmt.Sprintf("Note from DroidPod, not part of the result: version %s is out, this phone runs %s. ", n.Latest, n.Current)
 	switch {
 	case !scopeAllowsControl(caller.Scope):
-		text += "This connection can only read, so let the user know; they can update in the DroidPod app."
+		text += updateNoticeReadOnly
 	case n.BlockedBy != "":
 		text += "Let the user know. " + errorHints[n.BlockedBy]
 	default:

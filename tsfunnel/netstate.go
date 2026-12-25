@@ -193,6 +193,7 @@ type networkManager struct {
 	cooldown   time.Duration
 	lastRebind time.Time
 	certWake   chan struct{}
+	changes    atomic.Uint64 // how often Android reported another network
 }
 
 func newNetworkManager(now func() time.Time) *networkManager {
@@ -286,6 +287,7 @@ func (m *networkManager) applyUpdate(ctx context.Context, ifaces, defaultIface, 
 		log.Printf("[Network] Host network back online (%s, default=%s)", reason, defaultIface)
 	}
 	if !wasOnline || ifacesChanged || dnsChanged {
+		m.changes.Add(1)
 		m.signalCertWake()
 	}
 	return m.rebind(ctx, reason)

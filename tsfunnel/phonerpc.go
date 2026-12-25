@@ -47,6 +47,13 @@ type phoneError struct {
 	Msg     string
 }
 
+type extraPhoneError struct {
+	phoneError
+	Extra map[string]any
+}
+
+func (e *extraPhoneError) Unwrap() error { return &e.phoneError }
+
 func (e *phoneError) Error() string { return e.Msg }
 
 // transportError classifies a failure to reach the Android bridge. A refused
@@ -116,10 +123,23 @@ func (a *App) callPhoneRPCBudget(ctx context.Context, action string, params map[
 	if budgetMs <= 0 || budgetMs > phoneBudgetFor(action) {
 		budgetMs = phoneBudgetFor(action)
 	}
+	if held := a.usedByOther(action, params, caller); held != nil {
+		return a.screenUsedAnswer(ctx, held, params, caller, budgetMs)
+	}
+	used := a.noteUse(action, params, caller, leaseTTLMs > 0)
+	res, err := a.sendToPhone(ctx, action, params, caller, leaseTTLMs, budgetMs)
+	used(res, err)
+	return res, err
+}
+
+func (a *App) sendToPhone(ctx context.Context, action string, params map[string]any, caller rpcCaller, leaseTTLMs, budgetMs int64) (json.RawMessage, error) {
 	reqBody := map[string]any{
 		"action":      action,
 		"params":      params,
 		"deadline_ms": budgetMs,
+	}
+	if epoch, ok := ctx.Value(scriptEpochKey{}).(int64); ok {
+		reqBody["script_epoch"] = epoch
 	}
 	if caller.ClientID != "" {
 		reqBody["caller_name"] = caller.displayName()
@@ -127,6 +147,14 @@ func (a *App) callPhoneRPCBudget(ctx context.Context, action string, params map[
 	}
 	if leaseTTLMs > 0 {
 		reqBody["lease_ttl_ms"] = leaseTTLMs
+	}
+	layouts := a.layoutsOf(caller)
+	layout, apps := layouts.from(params)
+	if action == "global_action" && params["window"] != nil {
+		apps = layouts.now().apps // a slot names whatever app is there: the phone checks that it is the one the client knows
+	}
+	if layout+apps != "" {
+		reqBody["coords_layout"], reqBody["coords_apps"] = layout, apps
 	}
 	payload, _ := json.Marshal(reqBody)
 	client := a.httpClient
@@ -143,6 +171,9 @@ func (a *App) callPhoneRPCBudget(ctx context.Context, action string, params map[
 		Error     string          `json:"error"`
 		ErrorCode string          `json:"error_code"`
 		Update    *updateNotice   `json:"update_notice"`
+		Layout    string          `json:"layout"`
+		Places    bool            `json:"layout_places"`
+		Apps      string          `json:"apps"`
 	}
 	if err := json.Unmarshal(body, &rpcResp); err != nil {
 		return nil, &phoneError{outcomeUnknown, "bridge_bad_response", "phone bridge sent an unreadable answer"}
@@ -158,6 +189,7 @@ func (a *App) callPhoneRPCBudget(ctx context.Context, action string, params map[
 		return nil, &phoneError{outcomeNotSent, rpcResp.ErrorCode, rpcResp.Error}
 	}
 	a.updates.set(rpcResp.Update)
+	layouts.answered(layoutAnswer{rpcResp.Layout, rpcResp.Apps, rpcResp.Places, rpcResp.Result})
 	return rpcResp.Result, nil
 }
 

@@ -38,7 +38,8 @@ final class SafeUrls {
     }
 
     /**
-     * Whether url points at the same host as ownUrl (DroidPod's own server).
+     * Whether url points at the same host as ownUrl (DroidPod's own server),
+     * or at another DroidPod of the same tailnet, going by its name.
      * The pages there (consent and script approvals) act for
      * the phone's owner, so an agent may never open them in the phone's own
      * browser, where a remembered owner session could approve its own
@@ -49,7 +50,11 @@ final class SafeUrls {
     static boolean isOwnHost(String url, String ownUrl) {
         String own = hostOf(ownUrl);
         if (own.isEmpty()) return false;
-        return own.equals(hostOf(url));
+        String host = hostOf(url);
+        if (own.equals(host)) return true;
+        int net = own.indexOf('.');
+        return net > 0 && host.startsWith("droidpod") && host.indexOf('.') > 0
+                && host.substring(host.indexOf('.')).equals(own.substring(net));
     }
 
     /** The host part of a URL as a browser reads it, lower case, or "" when there is none. */

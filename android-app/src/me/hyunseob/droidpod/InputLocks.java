@@ -61,6 +61,24 @@ final class InputLocks {
     private String globalTool = "";
     private String globalOwner = "";
     private final Map<Integer, Holder> windows = new LinkedHashMap<>();
+    /** Calls that act away from the screen, such as a reply: only {@link #betweenInputs} waits for them. */
+    private int offScreen;
+
+    /** @return false while {@link #betweenInputs} runs; else {@link #endOffScreen} has to follow */
+    boolean beginOffScreen() {
+        synchronized (mon) {
+            if (exclusive > 0) return false;
+            offScreen++;
+            return true;
+        }
+    }
+
+    void endOffScreen() {
+        synchronized (mon) {
+            offScreen--;
+            mon.notifyAll();
+        }
+    }
 
     private boolean busyLocked() {
         return exclusive > 0 || !globalTool.isEmpty() || !windows.isEmpty();
@@ -109,12 +127,12 @@ final class InputLocks {
     }
 
     /**
-     * Runs r while no input runs and no input may start: the updater uses
+     * Runs r while no input or call away from the screen runs and none may start: the updater uses
      * this to mark the start of an install. Waits for running inputs to end.
      */
     void betweenInputs(Runnable r) {
         synchronized (mon) {
-            while (busyLocked()) {
+            while (busyLocked() || offScreen > 0) {
                 try {
                     mon.wait();
                 } catch (InterruptedException e) {
@@ -131,6 +149,20 @@ final class InputLocks {
                 exclusive--;
                 mon.notifyAll();
             }
+        }
+    }
+
+    /**
+     * For a client that gives the screen up: returns the tool of an input of
+     * its own that still runs, or null after calling whenFree if no input runs
+     * at all. Inputs of others neither refuse nor delay it.
+     */
+    String release(String owner, Runnable whenFree) {
+        synchronized (mon) {
+            if (!globalTool.isEmpty() && globalOwner.equals(owner)) return globalTool;
+            for (Holder h : windows.values()) if (h.owner.equals(owner)) return h.tool;
+            if (!busyLocked()) whenFree.run();
+            return null;
         }
     }
 

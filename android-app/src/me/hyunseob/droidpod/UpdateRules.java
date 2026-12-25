@@ -16,7 +16,7 @@ final class UpdateRules {
     private UpdateRules() {
     }
 
-    static final String RELEASES = "https://github.com/HyunSeob/droidpod/releases";
+    static final String RELEASES = "https://github.com/" + Edition.REPO + "/releases";
     /** Redirects to the latest release that is neither a draft nor a pre-release. Unlike GitHub's API, it has no hourly limit per address. */
     static final String LATEST = RELEASES + "/latest";
     static final String SUMS_FILE = "SHA256SUMS.txt";
@@ -26,7 +26,7 @@ final class UpdateRules {
      * refuses an update signed with any other key than the installed app's, so
      * a copy with another certificate cannot be updated from the releases.
      */
-    static final String RELEASE_CERT = "4ac24d82b120ff2c75f68c7191f7e5bad95e6a05c17b830f05cb9021e6604c60";
+    static final String RELEASE_CERT = Edition.CERT;
 
     // What an update is doing, as BridgeState.updatePhase and phone_status.update.state say it.
     static final String IDLE = "idle";
@@ -53,7 +53,7 @@ final class UpdateRules {
 
     private static final Pattern VERSION = Pattern.compile("(\\d{1,6})\\.(\\d{1,6})\\.(\\d{1,6})");
     private static final Pattern RELEASE_PAGE =
-            Pattern.compile(Pattern.quote(RELEASES + "/tag/v") + "(" + VERSION.pattern() + ")");
+            Pattern.compile(Pattern.quote(RELEASES + "/tag/" + Edition.TAG) + "(" + VERSION.pattern() + ")");
     private static final Pattern SUM_LINE = Pattern.compile("([0-9a-fA-F]{64}) [ *](\\S+)");
 
     /** The version of the release page GitHub redirected to, or "" when it is anything else. */
@@ -77,14 +77,15 @@ final class UpdateRules {
     /** The APK of a release for a phone with these ABIs, best first, or "" when there is none. */
     static String apkName(String version, String[] abis) {
         for (String abi : abis) {
-            if ("arm64-v8a".equals(abi)) return "droidpod-v" + version + ".apk";
-            if ("armeabi-v7a".equals(abi)) return "droidpod-v" + version + "-armeabi-v7a.apk";
+            if ("arm64-v8a".equals(abi)) return Edition.FILE + "-v" + version + ".apk";
+            if ("armeabi-v7a".equals(abi)) return Edition.FILE + "-v" + version + "-armeabi-v7a.apk";
+            if ("x86_64".equals(abi)) return Edition.FILE + "-v" + version + "-x86_64.apk";
         }
         return "";
     }
 
     static String downloadUrl(String version, String file) {
-        return RELEASES + "/download/v" + version + "/" + file;
+        return RELEASES + "/download/" + Edition.TAG + version + "/" + file;
     }
 
     /** The SHA-256 that a release's SHA256SUMS.txt gives for file, in lower case, or "" when it is not listed. */

@@ -335,9 +335,9 @@ fieldset.scopes legend{font-size:13px;font-weight:600;color:#e6edf3;margin-botto
 .opt-t{display:block;font-size:13.5px;font-weight:600;color:#f1f3f5;line-height:1.35}
 .opt-d{display:block;font-size:12px;color:#9aa4b0;margin-top:2px;line-height:1.45}
 .opt code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#8b96a3;margin-left:6px;font-weight:400}
-input[type=text]{width:100%;padding:14px;border-radius:10px;border:1px solid #353d47;background:#141619;color:#f1f3f5;caret-color:#3fb950;font:700 26px ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;letter-spacing:.26em;text-align:center}
-input[type=text]::placeholder{color:#8b96a3}
-input[type=text]:focus{outline:2px solid #3fb950;outline-offset:1px;border-color:transparent}
+input[type=text],input[type=password]{width:100%;padding:14px;border-radius:10px;border:1px solid #353d47;background:#141619;color:#f1f3f5;caret-color:#3fb950;font:700 26px ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;letter-spacing:.26em;text-align:center}
+input::placeholder{color:#8b96a3}
+input[type=text]:focus,input[type=password]:focus{outline:2px solid #3fb950;outline-offset:1px;border-color:transparent}
 .hint{font-size:12px;color:#9aa4b0;margin-top:8px}
 .err{margin:0 0 16px;padding:12px 14px;border-radius:10px;border:1px solid #543d1d;background:#292014;color:#f0b072;font-size:13px;line-height:1.5}
 button{width:100%;margin-top:18px;padding:13px 16px;min-height:48px;border-radius:10px;border:0;background:#1f7a31;color:#fff;font-weight:600;font-size:15px;cursor:pointer;transition:background-color .12s ease}
@@ -423,13 +423,7 @@ func renderConsent(w http.ResponseWriter, status int, cat *catalog, d consentDat
 			b.WriteString(`<label class="opt"><input type="radio" name="grant_scope" value="` + scopeRead + `"` + readChecked + `><span><span class="opt-t">` + esc(cat.T("scope_read_title")) + `<code>` + scopeRead + `</code></span><span class="opt-d">` + esc(cat.T("scope_read_desc")) + `</span></span></label>`)
 			b.WriteString(`</fieldset>` + "\n")
 		}
-		autofocus := ""
-		if d.Error != "" {
-			autofocus = " autofocus"
-		}
-		b.WriteString(`<label for="pairing_code">` + esc(cat.T("label_pairing_code")) + `</label>
-<input type="text" id="pairing_code" name="pairing_code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" placeholder="000 000" required` + autofocus + `>
-<p class="hint">` + esc(cat.T("pairing_code_hint")) + `</p>
+		b.WriteString(pairingCodeField(cat, d.Error != "") + `
 <label style="display:flex;gap:10px;align-items:flex-start;font-weight:400;margin-top:16px"><input type="checkbox" name="remember_owner" value="1" style="margin-top:2px;width:18px;height:18px;flex:none;accent-color:#3fb950"><span>` + esc(cat.T("remember_owner_label")) + `</span></label>
 <p class="hint">` + esc(cat.T("remember_owner_hint")) + `</p>
 <button type="submit">` + esc(cat.T("btn_approve")) + `</button>`)
@@ -439,6 +433,20 @@ func renderConsent(w http.ResponseWriter, status int, cat *catalog, d consentDat
 		b.WriteString("</form>")
 	}
 	writeConsentPage(w, status, cat, b.String(), d.UserCode != "")
+}
+
+// pairingCodeField is the only field that takes the pairing code. The page can
+// be open in a browser on the phone itself, where every paired agent reads the
+// screen: Android gives no service the text of a password field, and the
+// browser draws dots. one-time-code keeps browsers from offering to save it.
+func pairingCodeField(cat *catalog, autofocus bool) string {
+	focus := ""
+	if autofocus {
+		focus = " autofocus"
+	}
+	return `<label for="pairing_code">` + esc(cat.T("label_pairing_code")) + `</label>
+<input type="password" id="pairing_code" name="pairing_code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" placeholder="000 000" required` + focus + `>
+<p class="hint">` + esc(cat.T("pairing_code_hint")) + `</p>`
 }
 
 func writeConsentPage(w http.ResponseWriter, status int, cat *catalog, page string, device bool) {

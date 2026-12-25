@@ -19,6 +19,10 @@ final class SensitiveAppsTest {
             Check.that(!list.covers(pkg), "not protected: " + pkg);
         }
         Check.eq("", list.saved, "an unchanged list saves nothing");
+        Check.that(!list.covers(Edition.PACKAGE), "this DroidPod has rules of its own");
+        String other = Edition.PACKAGE + ".fold6";
+        Check.that(list.covers(other) && list.unprotect(other).covers(other), "another DroidPod is protected in any case");
+        Check.that(!list.covers(Edition.PACKAGE + "s"), "an app that only sounds like it");
     }
 
     private static void entries() {

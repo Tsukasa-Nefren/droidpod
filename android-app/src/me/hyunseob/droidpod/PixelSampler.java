@@ -81,7 +81,7 @@ final class PixelSampler {
         while (true) {
             int cols = (w + s - 1) / s;
             int rows = (h + s - 1) / s;
-            if (cols * rows <= cap || s >= 200 || (cols <= 1 && rows <= 1)) {
+            if (cols * rows <= cap) {
                 int[] out = new int[cols * rows];
                 int k = 0;
                 for (int row = 0; row < rows; row++) {

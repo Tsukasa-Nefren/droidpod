@@ -34,6 +34,7 @@ final class AndroidStrings implements UiStrings {
     private static int stringRes(Key key) {
         switch (key) {
             case SETUP_STEP_NOTIFICATIONS_TITLE: return R.string.setup_step_notifications_title;
+            case ACCESSIBILITY_UNBOUND_TITLE: return R.string.accessibility_unbound_title;
             case SETUP_STEP_ACCESSIBILITY_TITLE: return R.string.setup_step_accessibility_title;
             case SETUP_STEP_NOTIFICATION_ACCESS_TITLE: return R.string.setup_step_notification_access_title;
             case SETUP_STEP_NOTIFICATION_ACCESS_UNBOUND_TITLE: return R.string.setup_step_notification_access_unbound_title;
@@ -143,6 +144,9 @@ final class AndroidStrings implements UiStrings {
             case ALERT_KEY_EXPIRED_BODY: return R.string.alert_key_expired_body;
             case ALERT_NEEDS_LOGIN_TITLE: return R.string.alert_needs_login_title;
             case ALERT_NEEDS_LOGIN_BODY: return R.string.alert_needs_login_body;
+            case ALERT_ACCESSIBILITY_TITLE: return R.string.alert_accessibility_title;
+            case ALERT_ACCESSIBILITY_BODY: return R.string.alert_accessibility_body;
+            case ALERT_ACCESSIBILITY_UNBOUND_BODY: return R.string.alert_accessibility_unbound_body;
             case ALERT_BATTERY_TITLE: return R.string.alert_battery_title;
             case ALERT_BATTERY_BODY: return R.string.alert_battery_body;
             case ALERT_KEY_EXPIRING_TITLE: return R.string.alert_key_expiring_title;

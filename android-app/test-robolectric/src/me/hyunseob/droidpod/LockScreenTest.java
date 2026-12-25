@@ -2,6 +2,7 @@ package me.hyunseob.droidpod;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
@@ -18,6 +19,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityRecord;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.time.Duration;
 import java.util.Collections;
@@ -36,6 +38,7 @@ import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowAccessibilityService;
 import org.robolectric.shadows.ShadowKeyguardManager;
 import org.robolectric.shadows.ShadowPowerManager;
+import org.robolectric.util.ReflectionHelpers;
 
 /** Which lock screens DroidPod opens, how it asks, and what it reports (LockScreen, LockScreenActivity). */
 @RunWith(RobolectricTestRunner.class)
@@ -102,6 +105,24 @@ public class LockScreenTest {
 
     private static JSONObject global(String name) throws Exception {
         return new JSONObject().put("action", name).put("return_tree", false);
+    }
+
+    /** An app behind the lock screen has not lost what is no longer to be seen. */
+    @Test
+    public void aSearchOfTheLockScreenSaysThatItIsOne() throws Exception {
+        for (boolean pin : new boolean[] {true, false}) {
+            if (pin) lockedWithPin();
+            else openToAll(false);
+            String way = pin ? "Ask the user" : "wake";
+            JSONObject in = new JSONObject().put("text", "Uploading").put("timeout_ms", 0).put("return_tree", false);
+            for (JSONObject r : new JSONObject[] {a.service.find(new JSONObject().put("text", "Uploading")),
+                    a.service.waitFor(in, SystemClock.uptimeMillis() + 10_000),
+                    a.service.waitFor(new JSONObject(in.toString()).put("gone", true), SystemClock.uptimeMillis() + 10_000)}) {
+                assertTrue(r.toString(), r.optString("hint").contains("lock screen") && r.optString("hint").contains(way));
+            }
+        }
+        keyguard.setKeyguardLocked(false);
+        assertFalse(a.service.find(new JSONObject().put("text", "Uploading")).has("hint"));
     }
 
     /** What Android does with the activity: shows it or not, and puts the lock screen away or not. */
@@ -355,6 +376,112 @@ public class LockScreenTest {
         assertWakeDoesNotSwipe(false);
     }
 
+    // ---- The app that counts as the one in front while no app is listed
+
+    /** Android's events of what is on the screen now: the app says itself that it came up, and the list of windows changed. */
+    private void told(AccessibilityWindowInfo w, String pkg) {
+        for (int type : new int[] {AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, AccessibilityEvent.TYPE_WINDOWS_CHANGED}) {
+            AccessibilityEvent e = AccessibilityEvent.obtain(type);
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) e.setPackageName(pkg);
+            ReflectionHelpers.setField(AccessibilityRecord.class, e, "mSourceWindowId", w.getId());
+            a.service.onAccessibilityEvent(e);
+        }
+    }
+
+    private void front(String pkg) {
+        a.clear();
+        told(a.app(pkg, Node.of(pkg, "View", 0, 0, 320, 470)), pkg);
+    }
+
+    private static final String[] COVERS = {"PIN", "swipe", "shade", "dark"};
+
+    /** What hides every app from the list; the owner's bank is under it or not. */
+    private void cover(String by) {
+        lockScreenIsUp();
+        keyguard.setKeyguardLocked(!by.equals("shade"));
+        keyguard.setIsDeviceSecure(by.equals("PIN"));
+        keyguard.setIsDeviceLocked(by.equals("PIN"));
+        shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(!by.equals("dark"));
+        told(a.service.getWindows().get(0), PhoneAccessibilityService.SYSTEM_UI);
+    }
+
+    /** The bank comes up with no agent at work, and one meets it there or not. */
+    private void bankInFront(boolean met) {
+        keyguard.setKeyguardLocked(false);
+        keyguard.setIsDeviceLocked(false);
+        shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
+        front(APP);
+        assertNull(a.service.sensitiveOnScreen());
+        front(BANK);
+        if (met) assertEquals(BANK, a.service.sensitiveOnScreen());
+    }
+
+    @Test
+    public void aProtectedAppThatTheUserHasLeftIsNotUnderTheLockScreen() throws Exception {
+        for (boolean met : new boolean[] {true, false}) {
+            for (String by : COVERS) {
+                bankInFront(met);
+                front("com.example.home");
+                cover(by);
+                assertNull(by + " " + met, a.service.sensitiveOnScreen());
+                assertNotEquals("blocked_app", call("find", new JSONObject().put("text", "x").put("settle", "none")).optString("error_code"));
+            }
+        }
+    }
+
+    /**
+     * Neither the lock screen nor what comes beside it or over it makes the guard forget an app that is still there or
+     * came back. One that nobody met is no more in the way than before.
+     */
+    @Test
+    public void aProtectedAppThatIsStillThereStaysUnderTheLockScreen() throws Exception {
+        String home = "com.example.home";
+        for (boolean met : new boolean[] {true, false}) {
+            for (String by : COVERS) {
+                if (!met) {
+                    bankInFront(false);
+                    cover(by);
+                    assertNull(by, a.service.sensitiveOnScreen());
+                    continue;
+                }
+                for (String how : new String[] {"in front", "opened again", "beside", "opened again beside", "a new window without a name", "a call over the lock screen", "under a question of Android's",
+                        "beside, and only the neighbour is still listed as the cover comes"}) {
+                    bankInFront(true);
+                    if (how.equals("opened again")) {
+                        front(home);
+                        front(BANK);
+                    } else if (how.contains("beside")) {
+                        if (how.startsWith("opened")) front(home);
+                        a.clear();
+                        AccessibilityWindowInfo w = a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "Vault", new Rect(0, 0, 160, 470), Node.of(BANK, "View", 0, 0, 160, 470));
+                        AccessibilityWindowInfo other = a.app("Home", Node.of(home, "View", 160, 0, 320, 470));
+                        told(w, BANK);
+                        told(other, home);
+                    } else if (how.startsWith("a new window")) {
+                        a.clear();
+                        AccessibilityWindowInfo w = a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "New", new Rect(0, 0, 320, 470), null);
+                        shadowOf(w).setActive(true);
+                        told(w, null);
+                    }
+                    if (how.startsWith("under a question")) front("android"); // it is in front alone: the app below is no longer listed
+                    if (how.endsWith("comes")) { // Android goes on listing the app that had the focus for a moment
+                        a.clear();
+                        AccessibilityWindowInfo over = a.window(AccessibilityWindowInfo.TYPE_SYSTEM, "Shade", new Rect(0, 0, 320, 470), null);
+                        a.app("Home", Node.of(home, "View", 160, 0, 320, 470));
+                        told(over, null);
+                    }
+                    cover(by);
+                    if (how.startsWith("a call") && !by.equals("shade")) {
+                        front("com.example.phone");
+                        cover(by);
+                    }
+                    assertEquals(how + ", " + by, BANK, a.service.sensitiveOnScreen());
+                    assertEquals("blocked_app", call("find", new JSONObject().put("text", "x").put("settle", "none")).optString("error_code"));
+                }
+            }
+        }
+    }
+
     @Test
     public void neverSwipesOnceACredentialIsDue() throws Exception {
         openToAll(true);
@@ -366,7 +493,10 @@ public class LockScreenTest {
     public void aPauseMeanwhileStopsEverything() throws Exception {
         openToAll(false);
         whenAsked = this::pause;
-        assertWakeDoesNotSwipe(false);
+        JSONObject woken = callWith(Android.NEVER_SHOWS_IT, "global_action", global("wake"));
+        assertEquals(woken.toString(), "paused", woken.getString("error_code"));
+        assertEquals(woken.toString(), BridgeException.SENT, woken.getString("outcome"));
+        assertEquals("it was swiped", 0, swipes());
 
         TestApp.prefs().edit().putBoolean(Prefs.KEY_PAUSED, false).commit();
         JSONObject url = new JSONObject().put("url", "https://example.com").put("return_tree", false);

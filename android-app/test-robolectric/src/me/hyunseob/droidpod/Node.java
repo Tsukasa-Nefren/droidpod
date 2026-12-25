@@ -102,6 +102,41 @@ final class Node {
         return this;
     }
 
+    Node state(String s) {
+        info.setStateDescription(s);
+        return this;
+    }
+
+    Node range(float min, float max, float current) {
+        info.setRangeInfo(new AccessibilityNodeInfo.RangeInfo(
+                AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_FLOAT, min, max, current));
+        return this;
+    }
+
+    Node error(String s) {
+        info.setError(s);
+        return this;
+    }
+
+    /** The name of a group or list (Android 14). */
+    Node title(String s) {
+        info.setContainerTitle(s);
+        return this;
+    }
+
+    Node tooltip(String s) {
+        info.setTooltipText(s);
+        return this;
+    }
+
+    /** A field of Android 16, the way older versions have it: CHECKED (0 no, 1 yes, 2 partially), EXPANDED_STATE (1 to 3) or IS_REQUIRED. */
+    Node newer(String field, Object value) {
+        String key = "androidx.view.accessibility.AccessibilityNodeInfoCompat." + field + "_KEY";
+        if (value instanceof Boolean) info.getExtras().putBoolean(key, (Boolean) value);
+        else info.getExtras().putInt(key, (Integer) value);
+        return this;
+    }
+
     Node invisible() {
         info.setVisibleToUser(false);
         return this;
@@ -119,6 +154,10 @@ final class Node {
             shadowOf(info).addChild(k.info);
         }
         return this;
+    }
+
+    List<Node> kids() {
+        return kids;
     }
 
     /** Puts this view and everything under it into a window. */

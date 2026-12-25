@@ -49,8 +49,8 @@ ScrollView
   ...
           Text "Complete these steps once to turn this phone into a standalone MCP server." color=#FF9AA4B0 size=13 top=4
 +         LinearLayout bg=#FF292014 stroke=#FF543D1D/1 pad=14,12,14,14 top=14
-+           Text "Allow restricted settings first (Android 13+)" color=#FFF0B072 size=14
-+           Text "Android blocks Accessibility and Notification access for sideloaded apps. Open App info → top-right ⋮ menu → Allow restricted settings. If missing, try switching Accessibility on once and return." color=#FFF1F3F5 size=12 top=4
++           Text "If Android blocks the switch (Android 13+)" color=#FFF0B072 size=14
++           Text "Try to switch Accessibility on first (Samsung: under Installed apps). If Android answers \"Restricted setting\", close that message, open App info → top-right ⋮ menu → Allow restricted settings, then switch it on again. The same goes for Notification access." color=#FFF1F3F5 size=12 top=4
 +           Button "Open App Info" color=#FFF1F3F5 size=13 plain bg=#FF262C34 stroke=#FF353D47/1 pad=14,0,14,0 top=10 tappable
 +         LinearLayout bg=#00000000 pad=16,6,16,6 top=10
 +           LinearLayout tappable
@@ -76,8 +76,8 @@ ScrollView
 == the user opens step 4 early (changes)
           Text "Complete these steps once to turn this phone into a standalone MCP server." color=#FF9AA4B0 size=13 top=4
 -         LinearLayout bg=#FF292014 stroke=#FF543D1D/1 pad=14,12,14,14 top=14
--           Text "Allow restricted settings first (Android 13+)" color=#FFF0B072 size=14
--           Text "Android blocks Accessibility and Notification access for sideloaded apps. Open App info → top-right ⋮ menu → Allow restricted settings. If missing, try switching Accessibility on once and return." color=#FFF1F3F5 size=12 top=4
+-           Text "If Android blocks the switch (Android 13+)" color=#FFF0B072 size=14
+-           Text "Try to switch Accessibility on first (Samsung: under Installed apps). If Android answers \"Restricted setting\", close that message, open App info → top-right ⋮ menu → Allow restricted settings, then switch it on again. The same goes for Notification access." color=#FFF1F3F5 size=12 top=4
 -           Button "Open App Info" color=#FFF1F3F5 size=13 plain bg=#FF262C34 stroke=#FF353D47/1 pad=14,0,14,0 top=10 tappable
   ...
               Text "Notifications" color=#FF9AA4B0 size=14
@@ -105,8 +105,8 @@ ScrollView
 == and closes it again (changes)
           Text "Complete these steps once to turn this phone into a standalone MCP server." color=#FF9AA4B0 size=13 top=4
 +         LinearLayout bg=#FF292014 stroke=#FF543D1D/1 pad=14,12,14,14 top=14
-+           Text "Allow restricted settings first (Android 13+)" color=#FFF0B072 size=14
-+           Text "Android blocks Accessibility and Notification access for sideloaded apps. Open App info → top-right ⋮ menu → Allow restricted settings. If missing, try switching Accessibility on once and return." color=#FFF1F3F5 size=12 top=4
++           Text "If Android blocks the switch (Android 13+)" color=#FFF0B072 size=14
++           Text "Try to switch Accessibility on first (Samsung: under Installed apps). If Android answers \"Restricted setting\", close that message, open App info → top-right ⋮ menu → Allow restricted settings, then switch it on again. The same goes for Notification access." color=#FFF1F3F5 size=12 top=4
 +           Button "Open App Info" color=#FFF1F3F5 size=13 plain bg=#FF262C34 stroke=#FF353D47/1 pad=14,0,14,0 top=10 tappable
   ...
               Text "Notifications" color=#FF9AA4B0 size=14
@@ -156,7 +156,7 @@ ScrollView
 -             Text "" color=#B3FFFFFF size=11 bg=#00000000 stroke=#FF484F58/2
 -             Text "Notification access" color=#FF9AA4B0 size=14
 +             Text "Notification access" color=#FFF1F3F5 size=14
-+           Text "Lets agents read incoming notifications and send inline replies. Turn on DroidPod Notifications." color=#FF9AA4B0 size=13 top=8
++           Text "Lets agents read incoming notifications, send inline replies, and open or dismiss notifications and press their buttons. Turn on DroidPod Notifications." color=#FF9AA4B0 size=13 top=8
 +           Button "Open Notification Access" color=#FFFFFFFF size=13 highlighted bg=#FF1F7A31 pad=20,0,20,0 top=12 tappable
 > tap "Open Notification Access"
   opens: android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
@@ -164,12 +164,12 @@ ScrollView
 == notification access is on but not connected yet (changes)
           Text "Complete these steps once to turn this phone into a standalone MCP server." color=#FF9AA4B0 size=13 top=4
 -         LinearLayout bg=#FF292014 stroke=#FF543D1D/1 pad=14,12,14,14 top=14
--           Text "Allow restricted settings first (Android 13+)" color=#FFF0B072 size=14
--           Text "Android blocks Accessibility and Notification access for sideloaded apps. Open App info → top-right ⋮ menu → Allow restricted settings. If missing, try switching Accessibility on once and return." color=#FFF1F3F5 size=12 top=4
+-           Text "If Android blocks the switch (Android 13+)" color=#FFF0B072 size=14
+-           Text "Try to switch Accessibility on first (Samsung: under Installed apps). If Android answers \"Restricted setting\", close that message, open App info → top-right ⋮ menu → Allow restricted settings, then switch it on again. The same goes for Notification access." color=#FFF1F3F5 size=12 top=4
 -           Button "Open App Info" color=#FFF1F3F5 size=13 plain bg=#FF262C34 stroke=#FF353D47/1 pad=14,0,14,0 top=10 tappable
   ...
               Text "Notification access" color=#FFF1F3F5 size=14
--           Text "Lets agents read incoming notifications and send inline replies. Turn on DroidPod Notifications." color=#FF9AA4B0 size=13 top=8
+-           Text "Lets agents read incoming notifications, send inline replies, and open or dismiss notifications and press their buttons. Turn on DroidPod Notifications." color=#FF9AA4B0 size=13 top=8
 +           Text "Notification access is on, but Android has not connected DroidPod yet. If this stays, turn DroidPod Notifications off and on again." color=#FF9AA4B0 size=13 top=8
 > android: notifications allowed, accessibility service on, notification access on, battery optimized
 == notification access on (changes)
@@ -343,6 +343,7 @@ ScrollView
             Text "Public Funnel" color=#FFFFFFFF size=13 highlighted bg=#FF1F7A31 pad=10,10,10,10 tappable
             Text "Tailnet Only" color=#FF9AA4B0 size=13 plain bg=#00000000 pad=10,10,10,10 tappable
           Text "Public Funnel: for Claude, ChatGPT, Meta Muse · Tailnet Only: private to your Tailscale devices" color=#FF9AA4B0 size=12 top=8
+          Button "Connection diagnostics" color=#FFF1F3F5 size=13 plain bg=#FF262C34 stroke=#FF353D47/1 pad=14,0,14,0 top=12 tappable
           View bg=#FF2A3038 top=16
           Text "Tailscale hostname" color=#FF9AA4B0 size=13 top=14
           LinearLayout top=8
@@ -355,11 +356,18 @@ ScrollView
               Text "Clears local Tailscale sign-in state and cached certificates to recover from login errors. Permissions, paired clients, saved scripts and recent activity stay saved." color=#FF9AA4B0 size=12 top=2
             Button "Reset" color=#FFF87171 size=13 bg=#FF262C34 stroke=#FF353D47/1 pad=14,0,14,0 tappable
         LinearLayout bg=#FF1C2026 stroke=#FF2A3038/1 pad=18,18,18,18 top=14
-          LinearLayout
+          Text "Display" color=#FFF1F3F5 size=16
+          LinearLayout top=14
             LinearLayout
               Text "Keep screen on while controlling" color=#FFF1F3F5 size=14
               Text "Keeps an unlocked screen on for up to 30 seconds after each control action. Reading does not extend it. Pause releases it immediately." color=#FF9AA4B0 size=12 top=2
             Switch "" color=#FFFFFFFF size=14 on desc="Keep screen on while controlling"
+          View bg=#FF2A3038 top=16
+          LinearLayout top=14
+            LinearLayout
+              Text "AMOLED black screen" color=#FFF1F3F5 size=14
+              Text "Remote control continues until the screen sleeps. Double-tap to exit; a call or an alarm ends it, too. Press Volume Down twice to pause access while the screen is black." color=#FF9AA4B0 size=12 top=2
+            Button "Start" color=#FFF1F3F5 size=13 plain bg=#FF262C34 stroke=#FF353D47/1 pad=14,0,14,0 tappable
         LinearLayout bg=#FF1C2026 stroke=#FF2A3038/1 pad=18,18,18,18 top=14
           LinearLayout
             Text "Notification webhook" color=#FFF1F3F5 size=16
@@ -379,18 +387,15 @@ ScrollView
         LinearLayout bg=#FF1C2026 stroke=#FF2A3038/1 pad=18,18,18,18 top=14
           LinearLayout
             Text "Scripts" color=#FFF1F3F5 size=16
-            Text "Saved scripts only" color=#FF56D364 size=12
+            Text "" color=#FF56D364 size=12
           Text "AI clients can run JavaScript on the phone in one call and save scripts to run again. The policy decides what needs your approval; a request you must approve opens as a link the client gives you." color=#FF9AA4B0 size=12 top=4
           LinearLayout top=10
             LinearLayout
               Text "Policy" color=#FFF1F3F5 size=14
-              Text "Saved scripts only" color=#FF9AA4B0 size=12 top=2
-            Text "Change" color=#FF56D364 size=13 pad=10,8,2,8 tappable
-          Text "Only saved scripts you approved run. Anything else asks you first." color=#FF8B96A3 size=12 top=2
-          LinearLayout bg=#FF141619 stroke=#FF2A3038/1 top=12
-            LinearLayout desc="tidy. Approved · Disabled · Runs: 0" pad=12,10,12,10 tappable
-              Text "tidy" color=#FF9AA4B0 size=14
-              Text "Approved · Disabled · Runs: 0" color=#FF56D364 size=12 top=2
+              Text "Unavailable while the server is starting" color=#FF9AA4B0 size=12 top=2
+            Text "Change" color=#FF56D364 size=13 pad=10,8,2,8 disabled alpha=0.4 tappable
+          Text "" color=#FF8B96A3 size=12 top=2
+          Text "Stop all running scripts" color=#FFF0B072 size=13 pad=10,8,2,8 top=6 disabled alpha=0.4 tappable
         LinearLayout bg=#FF1C2026 stroke=#FF2A3038/1 pad=18,18,18,18 top=14
           Text "Updates" color=#FFF1F3F5 size=16
           LinearLayout top=14
@@ -560,7 +565,7 @@ ScrollView
           LinearLayout top=14
             LinearLayout
               Text "Control indicator" color=#FFF1F3F5 size=14
-              Text "Shows a glowing screen border, a status label, and a cursor that glides to each tap and swipe while an agent is in control. Inputs wait up to 0.3 s for the cursor." color=#FF9AA4B0 size=12 top=2
+              Text "Shows a glowing screen border, a status label, and a cursor that glides to each tap and swipe while an agent is in control. The light on the border moves while the agent works and rests while it only holds the screen. Inputs wait up to 0.3 s for the cursor." color=#FF9AA4B0 size=12 top=2
             Switch "" color=#FFFFFFFF size=14 on desc="Control indicator"
           View bg=#FF2A3038 top=14
           LinearLayout top=14
@@ -568,3 +573,8 @@ ScrollView
               Text "Recent activity" color=#FFF1F3F5 size=14
               Text "See which agent did what on this phone" color=#FF9AA4B0 size=12 top=2
             Text "View" color=#FF6CB6FF size=13 pad=10,8,2,8 tappable
+          LinearLayout top=14
+            LinearLayout
+              Text "Volume Down pause" color=#FFF1F3F5 size=14
+              Text "Press Volume Down twice within 0.4 seconds to pause remote access. Volume still changes. Other keys are ignored. The shortcut may not work with the screen off." color=#FF9AA4B0 size=12 top=2
+            Switch "" color=#FFFFFFFF size=14 off desc="Volume Down pause"

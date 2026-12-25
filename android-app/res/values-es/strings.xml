@@ -12,8 +12,8 @@
     <string name="setup_title">Finalizar configuración</string>
     <string name="setup_progress">%1$d de 5 listos</string>
     <string name="setup_intro">Completa estos pasos una sola vez para convertir este teléfono en un servidor MCP independiente.</string>
-    <string name="setup_restricted_title">Primero permite los ajustes restringidos (Android 13 o superior)</string>
-    <string name="setup_restricted_body">Android bloquea el acceso a accesibilidad y a notificaciones de las apps instaladas manualmente. Abre Información de la app → menú ⋮ arriba a la derecha → Permitir ajustes restringidos. Si no aparece, intenta activar Accesibilidad una vez y vuelve.</string>
+    <string name="setup_restricted_title">Si Android bloquea el interruptor (Android 13 o superior)</string>
+    <string name="setup_restricted_body">Primero intenta activar Accesibilidad (en Samsung, dentro de Aplicaciones instaladas). Si Android responde \"Ajuste restringido\", cierra ese mensaje, abre Información de la app → menú ⋮ arriba a la derecha → Permitir ajustes restringidos y actívala de nuevo. Lo mismo vale para el acceso a notificaciones.</string>
     <string name="setup_restricted_action">Información de la app</string>
 
     <string name="setup_step_notifications_initial">Permitir notificaciones</string>
@@ -27,11 +27,13 @@
     <string name="setup_step_notifications_action">Permitir notificaciones</string>
 
     <string name="setup_step_accessibility_title">Servicio de accesibilidad</string>
+    <string name="accessibility_unbound_title">Accesibilidad desconectada</string>
+    <string name="accessibility_unbound_desc">Accesibilidad de DroidPod está activada, pero Android aún no la ha conectado. Si sigue así, desactívala y vuelve a activarla, o reinicia el teléfono.</string>
     <string name="setup_step_accessibility_desc">Permite que los agentes conectados lean la pantalla y hagan toques. Activa Accesibilidad de DroidPod.</string>
     <string name="setup_step_accessibility_action">Abrir ajustes de accesibilidad</string>
 
     <string name="setup_step_notification_access_title">Acceso a notificaciones</string>
-    <string name="setup_step_notification_access_desc">Permite que los agentes lean las notificaciones entrantes y respondan desde ellas. Activa Notificaciones de DroidPod.</string>
+    <string name="setup_step_notification_access_desc">Permite que los agentes lean las notificaciones entrantes, respondan desde ellas, las abran o descarten y pulsen sus botones. Activa Notificaciones de DroidPod.</string>
     <string name="setup_step_notification_access_unbound_title">Acceso a notificaciones sin conectar</string>
     <string name="setup_step_notification_access_unbound_desc">El acceso a notificaciones está activado, pero Android aún no ha conectado DroidPod. Si sigue así, desactiva y vuelve a activar Notificaciones de DroidPod.</string>
     <string name="setup_step_notification_access_action">Abrir acceso a notificaciones</string>
@@ -143,8 +145,8 @@
     <string name="action_copy_setup_prompt">Copiar prompt de configuración</string>
     <string name="clipboard_agent_prompt">Prompt para el agente</string>
     <!-- Keep MCP tool names and OAuth protocol identifiers (RFC 8628, phone:read, phone:control, phone_status) untranslated. -->
-    <string name="prompt_setup_funnel">Ayúdame a conectar mi teléfono Android mediante DroidPod en %1$s usando Streamable HTTP y OAuth. Si gestionas OAuth directamente, usa el Device Flow de RFC 8628 cuando se anuncie. Regístrate para urn:ietf:params:oauth:grant-type:device_code y solicita phone:read phone:control sin callback de localhost. Muéstrame el código de solicitud y el enlace de verificación, mantén los tokens en privado y consulta la aprobación periódicamente. Si no puedes agregar un servidor MCP remoto, guíame por los ajustes de conectores. Ingresaré el código de emparejamiento solo en la página de consentimiento de DroidPod. Una vez autorizado, llama a phone_status e informa cualquier problema de configuración. Si phone_status tiene éxito y admites skills, ofréceme una sola vez instalar la skill opcional de DroidPod (https://raw.githubusercontent.com/HyunSeob/droidpod/main/SKILL.md). Instálala solo con mi consentimiento explícito.</string>
-    <string name="prompt_setup_tailnet">Ayúdame a conectar mi teléfono Android mediante DroidPod en %1$s usando Streamable HTTP y OAuth. El cliente MCP debe estar en mi tailnet. Si gestionas OAuth directamente, usa el Device Flow de RFC 8628 cuando se anuncie. Regístrate para urn:ietf:params:oauth:grant-type:device_code y solicita phone:read phone:control sin callback de localhost. Muéstrame el código de solicitud y el enlace de verificación, mantén los tokens en privado y consulta la aprobación periódicamente. Si no puedes agregar un servidor MCP remoto, guíame por los ajustes de conectores. Ingresaré el código de emparejamiento solo en la página de consentimiento de DroidPod. Una vez autorizado, llama a phone_status e informa cualquier problema de configuración. Si phone_status tiene éxito y admites skills, ofréceme una sola vez instalar la skill opcional de DroidPod (https://raw.githubusercontent.com/HyunSeob/droidpod/main/SKILL.md). Instálala solo con mi consentimiento explícito.</string>
+    <string name="prompt_setup_funnel">Ayúdame a conectar mi teléfono Android mediante DroidPod en %1$s usando Streamable HTTP y OAuth (guía: https://hyunseob.github.io/droidpod/agent-setup.md). Si no hay un menú de conector MCP o falla, no te detengas solo por eso: comprueba si tu shell o herramienta HTTP (como curl o Python) puede enviar solicitudes HTTPS y guardar tokens en privado en un archivo del espacio de trabajo (nunca en el chat ni en registros) y, si es posible, usa el Device Flow de RFC 8628 (regístrate para urn:ietf:params:oauth:grant-type:device_code, solicita phone:read phone:control sin callback de localhost, muéstrame el código de solicitud y el enlace de verificación y consulta la aprobación periódicamente) para llamar a MCP directamente. Solo si ninguna ruta funciona, guíame por los ajustes de conectores e indica en qué paso se detuvo. Ingresaré el código de emparejamiento solo en la página de consentimiento de DroidPod. Una vez autorizado, llama a phone_status e informa cualquier problema de configuración. Si phone_status tiene éxito y admites skills, ofréceme una sola vez instalar la skill opcional de DroidPod (https://raw.githubusercontent.com/HyunSeob/droidpod/main/SKILL.md). Instálala solo con mi consentimiento explícito.</string>
+    <string name="prompt_setup_tailnet">Ayúdame a conectar mi teléfono Android mediante DroidPod en %1$s usando Streamable HTTP y OAuth (guía: https://hyunseob.github.io/droidpod/agent-setup.md). El cliente MCP debe estar en mi tailnet. Si no hay un menú de conector MCP o falla, no te detengas solo por eso: comprueba si tu shell o herramienta HTTP (como curl o Python) puede enviar solicitudes HTTPS y guardar tokens en privado en un archivo del espacio de trabajo (nunca en el chat ni en registros) y, si es posible, usa el Device Flow de RFC 8628 (regístrate para urn:ietf:params:oauth:grant-type:device_code, solicita phone:read phone:control sin callback de localhost, muéstrame el código de solicitud y el enlace de verificación y consulta la aprobación periódicamente) para llamar a MCP directamente. Solo si ninguna ruta funciona, guíame por los ajustes de conectores e indica en qué paso se detuvo. Ingresaré el código de emparejamiento solo en la página de consentimiento de DroidPod. Una vez autorizado, llama a phone_status e informa cualquier problema de configuración. Si phone_status tiene éxito y admites skills, ofréceme una sola vez instalar la skill opcional de DroidPod (https://raw.githubusercontent.com/HyunSeob/droidpod/main/SKILL.md). Instálala solo con mi consentimiento explícito.</string>
     <string name="prompt_first">Llama a phone_status para revisar mi teléfono Android. Si phone_status tiene éxito y admites skills, ofréceme una sola vez instalar la skill opcional de DroidPod (https://raw.githubusercontent.com/HyunSeob/droidpod/main/SKILL.md). Instálala solo con mi consentimiento explícito. Según mis objetivos, sugiere tres tareas útiles que puedas hacer con él. Ofrece una demostración de la calculadora. Espera a que yo elija.</string>
 
     <!-- Home Access & Protection Card -->
@@ -176,10 +178,20 @@
     <string name="guard_apps_refused">No se puede proteger: %1$s está en todas las pantallas</string>
     <string name="keep_screen_on_title">Mantener pantalla encendida al controlar</string>
     <string name="keep_screen_on_detail">Mantiene encendida una pantalla desbloqueada hasta 30 segundos después de cada acción de control. Leer no lo extiende. Pausar la libera de inmediato.</string>
+    <string name="settings_display_title">Pantalla</string>
+    <string name="black_screen_title">Pantalla negra AMOLED</string>
+    <string name="black_screen_start">Iniciar</string>
+    <string name="black_screen_detail">El control remoto continúa hasta que la pantalla se apague. Toca dos veces para salir; una llamada o una alarma también la quitan. Pulsa dos veces Bajar volumen para pausar el acceso.</string>
+    <string name="black_screen_idle">DroidPod · En espera</string>
+    <string name="black_screen_hint">Toca dos veces para salir\nPulsa dos veces Bajar volumen para pausar</string>
+    <string name="black_screen_unavailable">No se pudo iniciar la pantalla negra. Comprueba que la accesibilidad de DroidPod esté activada y el acceso no esté en pausa.</string>
+    <string name="black_screen_stayed">DroidPod seguía delante, así que se quitó la pantalla negra. Abre DroidPod a pantalla completa e iníciala de nuevo.</string>
     <string name="overlay_title">Indicador de control</string>
-    <string name="overlay_desc">Muestra un borde luminoso en la pantalla, una etiqueta de estado y un cursor que se desliza hasta cada toque y deslizamiento mientras un agente tiene el control. La entrada espera al cursor hasta 0,3 s.</string>
+    <string name="overlay_desc">Muestra un borde luminoso en la pantalla, una etiqueta de estado y un cursor que se desliza hasta cada toque y deslizamiento mientras un agente tiene el control. La luz del borde se mueve mientras el agente trabaja y se queda quieta cuando solo retiene la pantalla. La entrada espera al cursor hasta 0,3 s.</string>
     <string name="overlay_controlling">%1$s tiene el control</string>
     <string name="overlay_default_agent">Agente</string>
+    <string name="hardware_pause_title">Pausa con el botón de bajar volumen</string>
+    <string name="hardware_pause_desc">Pulsa dos veces el botón de bajar volumen en 0,4 segundos para pausar el acceso remoto. El volumen baja igualmente. Las demás teclas se ignoran. Puede que no funcione con la pantalla apagada.</string>
 
     <!-- Settings: Network -->
     <string name="settings_network_title">Red</string>
@@ -250,6 +262,7 @@
     <string name="toast_overlay_on">Indicador de control activado.</string>
     <string name="toast_overlay_off">Indicador de control oculto.</string>
     <string name="toast_paused">En pausa. El acceso remoto está apagado.</string>
+    <string name="toast_hardware_paused">En pausa. Abre DroidPod para reanudar el acceso remoto.</string>
     <string name="toast_resumed">Reanudado. Los clientes conectados pueden volver a alcanzar este teléfono.</string>
     <string name="toast_client_revoked">Se revocó %1$s.</string>
     <string name="toast_client_already_revoked">%1$s ya estaba revocado.</string>
@@ -277,7 +290,7 @@
 
     <!-- Foreground Service, Channels & Runtime Status -->
     <string name="channel_alerts_name">Alertas de DroidPod</string>
-    <string name="channel_alerts_desc">Avisos de conectividad, restricción de batería y vencimiento de la clave de Tailscale</string>
+    <string name="channel_alerts_desc">Avisos de conectividad, accesibilidad, restricción de batería y vencimiento de la clave de Tailscale</string>
     <string name="status_starting">Iniciando…</string>
     <string name="status_standalone_starting">Iniciando DroidPod independiente…</string>
     <string name="status_paused">En pausa. El acceso remoto está apagado hasta que reanudes.</string>
@@ -313,6 +326,9 @@
     <string name="alert_key_expired_body">Inicia sesión otra vez y desactiva la expiración de la clave en la consola de administración de Tailscale.</string>
     <string name="alert_needs_login_title">Inicia sesión en Tailscale</string>
     <string name="alert_needs_login_body">Abre DroidPod para reconectar este teléfono a tu tailnet.</string>
+    <string name="alert_accessibility_title">El servicio de accesibilidad está desactivado</string>
+    <string name="alert_accessibility_body">Los agentes ya no pueden leer ni usar la pantalla. Abre DroidPod y vuelve a activar Accesibilidad de DroidPod.</string>
+    <string name="alert_accessibility_unbound_body">Los agentes ya no pueden leer ni usar la pantalla. Accesibilidad de DroidPod está activada, pero Android la ha desconectado. Desactívala y vuelve a activarla, o reinicia el teléfono.</string>
     <string name="alert_battery_title">La optimización de batería está activada</string>
     <string name="alert_battery_body">Configura el uso de batería de DroidPod en Sin restricciones para que Android no lo detenga.</string>
     <string name="alert_key_expiring_title">La clave de Tailscale vence pronto</string>
@@ -325,6 +341,9 @@
 
     <!-- Scripts & Owner Sessions -->
     <string name="clients_owner_sessions">Navegadores con sesión iniciada para aprobar scripts: %1$d</string>
+    <string name="action_stop_scripts">Detener todos los scripts en ejecución</string>
+    <string name="toast_scripts_stopping">Se ha solicitado detener todos los scripts en ejecución</string>
+    <string name="toast_no_running_scripts">No hay scripts en ejecución</string>
     <string name="settings_scripts_title">Scripts</string>
     <string name="settings_scripts_desc">Los clientes de IA pueden ejecutar JavaScript en el teléfono en una sola llamada y guardar scripts para volver a ejecutarlos. La política decide qué necesita tu aprobación; cada solicitud que debes aprobar se abre mediante un enlace que te da el cliente.</string>
     <string name="settings_scripts_policy_label">Política</string>
@@ -378,6 +397,9 @@
     <string name="activity_tool_status">Consultó el estado del teléfono</string>
     <string name="activity_tool_get_tree">Leyó la pantalla</string>
     <string name="activity_tool_screenshot">Hizo una captura de pantalla</string>
+    <string name="activity_tool_get_pixels">Comprobó colores de la pantalla</string>
+    <string name="activity_tool_ocr">Leyó texto en la imagen de la pantalla</string>
+    <string name="activity_tool_lock">Reservó o liberó la pantalla</string>
     <string name="activity_tool_wait">Esperó a la pantalla</string>
     <string name="activity_tool_list_apps">Consultó las apps instaladas</string>
     <string name="activity_tool_notifications">Leyó las notificaciones</string>
@@ -387,12 +409,20 @@
     <string name="activity_tool_drag">Arrastró en la pantalla</string>
     <string name="activity_tool_pinch">Hizo zoom con dos dedos</string>
     <string name="activity_tool_clipboard">Accedió al portapapeles</string>
+    <string name="activity_tool_files">Copió un archivo al almacenamiento</string>
+    <string name="activity_tool_files_write">Guardó un archivo en el teléfono</string>
+    <string name="activity_tool_files_list">Listó archivos compartidos</string>
+    <string name="activity_tool_files_get">Leyó un archivo compartido</string>
+    <string name="activity_tool_files_upload">Subió un archivo a DroidPod</string>
+    <string name="activity_tool_files_download">Descargó un archivo de DroidPod</string>
     <string name="activity_tool_key">Pulsó una tecla especial</string>
     <string name="activity_tool_global_action">Pulsó un botón del sistema</string>
     <string name="activity_tool_open_app">Abrió una app</string>
     <string name="activity_tool_open_url">Abrió un enlace</string>
+    <string name="activity_tool_share">Compartió un archivo o texto con una app</string>
     <string name="activity_tool_release">Terminó de usar la pantalla</string>
     <string name="activity_tool_reply_notification">Respondió a una notificación</string>
+    <string name="activity_tool_notification_action">Usó una notificación</string>
     <string name="activity_tool_read_list">Leyó una lista</string>
     <string name="activity_tool_run_script">Ejecutó un script</string>
     <string name="activity_tool_save_script">Guardó un script</string>
@@ -443,9 +473,9 @@
     <string name="update_error_no_apk">Esta versión aún no tiene un archivo para este teléfono. Inténtalo más tarde.</string>
     <string name="update_error_verify">El archivo descargado no es una versión más nueva y auténtica de DroidPod, así que no se instaló.</string>
     <string name="update_error_storage">No hay espacio libre suficiente para la actualización.</string>
-    <string name="update_error_declined">La instalación no se confirmó.</string>
+    <string name="update_error_declined">La instalación no se confirmó. En teléfonos Samsung, la causa puede ser el Bloqueador automático (Auto Blocker).</string>
     <string name="update_error_cancelled">Se detuvo la actualización que inició un agente porque su acceso terminó.</string>
-    <string name="update_error_install">Android no instaló la actualización. La versión actual sigue funcionando.</string>
+    <string name="update_error_install">Android no instaló la actualización. La versión actual sigue funcionando. En teléfonos Samsung, la causa puede ser el Bloqueador automático (Auto Blocker).</string>
     <string name="update_status_checking">Buscando una versión nueva…</string>
     <string name="update_status_failed">No se pudo conectar con GitHub para buscar una versión nueva.</string>
     <string name="update_status_current">La %1$s es la versión más reciente. Última comprobación: %2$s.</string>
@@ -472,4 +502,91 @@
     <string name="update_confirm_title">Confirma la actualización de DroidPod</string>
     <string name="update_confirm_body">La inició un agente y Android espera tu confirmación. Abre DroidPod y toca Continuar.</string>
     <string name="activity_tool_update">Actualizó DroidPod</string>
+    <!-- Share Inbox -->
+    <string name="share_inbox_label">Bandeja de DroidPod</string>
+    <string name="share_inbox_title">Añadir a la bandeja de DroidPod</string>
+    <string name="share_inbox_note">Los agentes conectados con permiso de control pueden leer los archivos de la bandeja durante 24 horas.</string>
+    <string name="share_inbox_confirm">Añadir</string>
+    <string name="share_inbox_cancel">Cancelar</string>
+    <string name="share_inbox_unsupported">No se pudo añadir ningún archivo compatible (JPEG, PNG, WebP, PDF, TXT, CSV de hasta 8 MB).</string>
+    <string name="share_inbox_skipped">Se omitieron %1$d elementos no compatibles o demasiado grandes.</string>
+    <string name="share_inbox_failed">No se pudo guardar el archivo compartido en la bandeja de DroidPod.</string>
+    <plurals name="share_inbox_added">
+        <item quantity="one">Se añadió %1$d archivo a la bandeja de DroidPod</item>
+        <item quantity="other">Se añadieron %1$d archivos a la bandeja de DroidPod</item>
+    </plurals>
+
+    <!-- Connection diagnostics -->
+    <string name="diag_title">Diagnóstico de conexión</string>
+    <string name="diag_copy">Copiar diagnóstico</string>
+    <string name="diag_check">Probar Public Funnel</string>
+    <string name="diag_checking">Comprobando…</string>
+    <string name="diag_note">La prueba conecta con el servicio HTTPS del propio teléfono. No confirma el acceso desde otras redes ni la autenticación MCP. Los recuentos TLS incluyen las pruebas. Copiar guarda el informe en el portapapeles. No se envía automáticamente.</string>
+    <string name="diag_private">Las pruebas públicas están desactivadas en Solo Tailnet. Copiar guarda el informe en el portapapeles. No se envía automáticamente.</string>
+    <string name="diag_local">%1$s · En pausa %2$s\nServicio activo %3$s\nInicio de tsfunnel %4$s\nRPC en escucha %5$s · Última RPC %6$s</string>
+    <string name="diag_control">Control local · %1$s · %2$s\nÚltimo éxito %3$s</string>
+    <string name="diag_listener">Servidor listo %1$s · Obteniendo certificado %2$s</string>
+    <string name="diag_vpn">Todo Internet por una app de VPN, como un nodo de salida de Tailscale %1$s</string>
+    <string name="diag_result">En este teléfono · %1$s\n%2$s · %3$s</string>
+    <string name="diag_sample">Última muestra del servidor</string>
+    <string name="diag_cached">Muestra guardada · Puede estar desactualizada</string>
+    <string name="diag_empty">Aún no hay datos del servidor</string>
+    <string name="diag_stats">Última conexión aceptada %1$s\nTLS correctas %2$d · Última %3$s\nFallos TLS %4$d · Último %5$s\nDe ellos, por tiempo agotado %6$d\nÚltima HTTP sin pruebas %7$s\nÚltima solicitud MCP %8$s</string>
+    <string name="diag_history">Eventos recientes · Más recientes primero</string>
+    <string name="diag_app_exit">Último cierre de la app · %1$s · %2$s</string>
+    <string name="diag_slow">Llamadas lentas · Más recientes primero</string>
+    <string name="diag_slow_call">%1$s · %2$s ms · espera a las apps %3$s ms (respuesta más larga %4$s ms) · pantalla hasta quedar en reposo %5$s ms</string>
+    <string name="diag_access">Accesibilidad · Activada en ajustes %1$s · Conectada %2$s</string>
+    <string name="diag_access_connected">Accesibilidad conectada</string>
+    <string name="diag_access_unbound">Servicio de accesibilidad desvinculado</string>
+    <string name="diag_access_destroyed">Servicio de accesibilidad finalizado</string>
+    <string name="diag_app">Inicio de la app</string>
+    <string name="diag_from">Versión anterior</string>
+    <string name="diag_service_start">Inicio del servicio</string>
+    <string name="diag_service_stop">Fin del servicio</string>
+    <string name="diag_bind">Falló la escucha RPC</string>
+    <string name="diag_funnel_start">Inicio de tsfunnel · Público</string>
+    <string name="diag_tailnet_start">Inicio de tsfunnel · Tailnet</string>
+    <string name="diag_exit">Fin de tsfunnel</string>
+    <string name="diag_nonzero">tsfunnel terminó con estado distinto de cero</string>
+    <string name="diag_supervisor">Falló el inicio o la supervisión de tsfunnel</string>
+    <string name="diag_listen">Servidor en escucha</string>
+    <string name="diag_ready">Servidor listo</string>
+    <string name="diag_listener_error">Falló la escucha</string>
+    <string name="diag_cert_error">Error de certificado</string>
+    <string name="diag_ts_error">Falló el inicio de Tailscale</string>
+    <string name="diag_yes">Sí</string>
+    <string name="diag_no">No</string>
+    <string name="diag_unknown">Desconocido</string>
+    <string name="diag_ok">Respondió</string>
+    <string name="diag_timeout">Tiempo agotado</string>
+    <string name="diag_connect">Sin conexión</string>
+    <string name="diag_refused">No se verificó el servicio local o se rechazó la solicitud</string>
+    <string name="diag_failed">Sin respuesta válida</string>
+    <string name="diag_updated">Actualización de la app</string>
+    <string name="diag_memory">Memoria insuficiente</string>
+    <string name="diag_crash">Cierre inesperado</string>
+    <string name="diag_anr">La app no responde</string>
+    <string name="diag_success">Respuesta HTTPS en este teléfono</string>
+    <string name="diag_dns">Falló la consulta DNS</string>
+    <string name="diag_tcp">Falló la conexión TCP o la dirección no es pública</string>
+    <string name="diag_tls">Falló la negociación TLS</string>
+    <string name="diag_http">Respuesta HTTP ausente o inesperada</string>
+    <string name="diag_no_control">El control local no respondió</string>
+    <string name="diag_unavailable">Prueba no disponible</string>
+    <string name="diag_online">En línea</string>
+    <string name="diag_offline">Sin conexión</string>
+    <string name="diag_stopped">Detenido</string>
+    <string name="diag_expired">Clave caducada</string>
+    <string name="diag_login">Se requiere iniciar sesión</string>
+    <string name="diag_milestones">Desde el inicio · TCP %1$s · TLS %2$s</string>
+    <string name="diag_control_lost">Falló el control local</string>
+    <string name="diag_control_back">Respondió el control local</string>
+    <string name="diag_joined">Conectado a Tailscale</string>
+    <string name="diag_login_event">Se requiere iniciar sesión en Tailscale</string>
+    <string name="diag_watchdog">Tailscale solicitó reiniciar</string>
+    <string name="diag_ts_offline">Tailscale sin conexión</string>
+    <string name="diag_ts_online">Tailscale en línea</string>
+    <string name="diag_control_bound">Control local en escucha</string>
+    <string name="diag_control_bind_failed">No se pudo escuchar en el puerto de control local</string>
 </resources>

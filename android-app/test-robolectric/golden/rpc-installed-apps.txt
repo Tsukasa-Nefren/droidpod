@@ -23,7 +23,7 @@
   answers: {"outcome":"not_sent","error_code":"blocked_app","error":"com.x8bit.bitwarden is protected by Sensitive App Guard.","package":"com.x8bit.bitwarden"}
   journal: {"tool":"phone_open_app","ts":<ts>,"outcome":"not_sent","summary":"com.x8bit.bitwarden","error_code":"blocked_app","took_ms":<took_ms>}
 > open_app {"app":"telegram"}
-  answers: {"outcome":"not_sent","error_code":"app_not_found","error":"No launchable app matches \"telegram\"."}
+  answers: {"outcome":"not_sent","error_code":"app_not_found","error":"No launchable app matches \"telegram\".","hint":"No app with an icon has this in its name or package. It is not installed or has another name here: phone_list_apps without query lists all."}
   journal: {"tool":"phone_open_app","ts":<ts>,"outcome":"not_sent","summary":"telegram","error_code":"app_not_found","took_ms":<took_ms>}
 == Sensitive App Guard off
 > open_app {"app":"bitwarden"}

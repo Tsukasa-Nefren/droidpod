@@ -94,6 +94,28 @@ public class ScreenTreeTest {
         log.title("any other format is the compact one");
         log.text(a.captureSummary("{\"format\":\"xml\"}"));
         Golden.check("tree-rows", log.text());
+
+        // Every JSON node always includes enabled as a boolean (true or false),
+        // preserves folded row labels, and includes checked only on checkable nodes.
+        JSONObject jsonScreen = a.service.captureScreen(new JSONObject("{\"format\":\"json\"}"));
+        org.json.JSONArray nodes = jsonScreen.getJSONArray("nodes");
+        boolean sawEnabledTrue = false, sawEnabledFalse = false, sawFoldedWifi = false, sawSwitchChecked = false;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.getJSONObject(i);
+            org.junit.Assert.assertTrue("every json node carries enabled: " + n, n.has("enabled"));
+            org.junit.Assert.assertTrue("enabled must be boolean: " + n, n.get("enabled") instanceof Boolean);
+            if (n.getBoolean("enabled")) sawEnabledTrue = true;
+            else sawEnabledFalse = true;
+            if ("Wi-Fi | Connected to Home".equals(n.optString("text"))) sawFoldedWifi = true;
+            if ("Switch".equals(n.optString("class"))) {
+                org.junit.Assert.assertTrue("checkable switch carries checked", n.has("checked"));
+                org.junit.Assert.assertFalse(n.getBoolean("checked"));
+                sawSwitchChecked = true;
+            } else {
+                org.junit.Assert.assertFalse("non-checkable node omits checked: " + n, n.has("checked"));
+            }
+        }
+        org.junit.Assert.assertTrue(sawEnabledTrue && sawEnabledFalse && sawFoldedWifi && sawSwitchChecked);
     }
 
     @Test
@@ -136,6 +158,221 @@ public class ScreenTreeTest {
         log.title("the same as JSON");
         log.text(a.capture("{\"format\":\"json\"}"));
         Golden.check("tree-fields", log.text());
+    }
+
+    private static Node role(Node n, String chrome) {
+        n.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", chrome);
+        return n;
+    }
+
+    /** Which field a text is in is told by its hint, as long as nothing else says so and nothing secret gets out. */
+    @Test
+    public void aFilledFieldKeepsItsHint() throws Exception {
+        String p = CHAT;
+        A11y a = new A11y();
+        a.app("Address", view(p, "FrameLayout", 0, 0, 320, 470).add(
+                view(p, "EditText", 0, 0, 320, 40).edit().text("411 38").hint("Postcode"),
+                view(p, "EditText", 0, 40, 320, 80).edit().text("Town").hint("Town"),
+                view(p, "EditText", 0, 80, 320, 120).edit().text("Main St 1").hint("Street").desc("Street"),
+                view(p, "EditText", 0, 120, 320, 160).edit().password().text("hunter2").hint("Password").desc("Password"),
+                view(p, "EditText", 0, 160, 320, 200).edit().password().text("hunter2").hint("PIN"),
+                view(p, "TextView", 0, 200, 320, 240).text("Total").hint("Not a field")));
+        String tree = a.capture("{}");
+        for (String line : new String[] {"EditText \"411 38\" hint=\"Postcode\" edit", "EditText hint=\"Town\" edit",
+                "EditText \"Main St 1\" desc=\"Street\" edit", "EditText desc=\"Password\" hint=\"Password\" edit password(filled)",
+                "EditText hint=\"PIN\" edit password(filled)", "TextView \"Total\" ["}) {
+            org.junit.Assert.assertTrue(line + " in " + tree, tree.contains(line));
+        }
+        String json = a.capture("{\"format\":\"json\"}");
+        org.junit.Assert.assertTrue(json, json.contains("\"text\":\"411 38\",\"hint\":\"Postcode\""));
+        org.junit.Assert.assertFalse(tree + json, (tree + json).contains("hunter2"));
+        // The selector finds it under the name the tree shows.
+        JSONObject found = a.service.find(new JSONObject("{\"hint\":\"Postcode\"}"));
+        org.junit.Assert.assertEquals(found.toString(), 1, found.getInt("count"));
+        org.junit.Assert.assertEquals("411 38", found.getJSONArray("matches").getJSONObject(0).getString("text"));
+
+        // So does a drop-down of a web page: its text is what is chosen in it. What else is open or closed gets no longer line.
+        a.clear().app("Trip", view(p, "FrameLayout", 0, 0, 320, 470).add(
+                role(view(p, "View", 0, 0, 320, 40).click().text("2").hint("Adults"), "comboBoxSelect"),
+                role(view(p, "View", 0, 40, 320, 80).click().text("2").hint("Children"), "comboBoxSelect"),
+                role(view(p, "View", 0, 80, 320, 120).click().text("Korea").hint("Korea"), "comboBoxSelect"),
+                role(view(p, "Button", 0, 120, 320, 160).click().text("Menu").hint("What it opens, at length"), "button")));
+        tree = a.capture("{}");
+        for (String line : new String[] {"View \"2\" hint=\"Adults\" click", "View \"2\" hint=\"Children\" click", "View \"Korea\" click", "Button \"Menu\" click"}) {
+            org.junit.Assert.assertTrue(line + " in " + tree, tree.contains(line));
+        }
+        json = a.capture("{\"format\":\"json\"}");
+        org.junit.Assert.assertTrue(json, json.contains("\"text\":\"2\",\"hint\":\"Children\""));
+        found = a.service.find(new JSONObject("{\"hint\":\"Children\"}"));
+        org.junit.Assert.assertEquals(found.toString(), "Children", found.getJSONArray("matches").getJSONObject(0).getString("hint"));
+
+        // A hint that carries protected text hides the field, filled or not.
+        Set<String> hidden = new HashSet<>();
+        GuardText.add(hidden, "Your code is 493817");
+        ReflectionHelpers.setStaticField(NotificationBridgeService.class, "protectedTexts", GuardText.freeze(hidden));
+        a.clear().app("Shade", view(SYSTEM_UI, "FrameLayout", 0, 0, 320, 470).add(
+                view(SYSTEM_UI, "EditText", 0, 0, 320, 40).edit().text("On my way").hint("Your code is 493817"),
+                view(SYSTEM_UI, "EditText", 0, 40, 320, 80).edit().text("Hello").hint("Reply")));
+        String shade = a.capture("{}") + a.capture("{\"format\":\"json\"}")
+                + a.service.find(new JSONObject("{\"editable\":true}"));
+        org.junit.Assert.assertTrue(shade, shade.contains("\"Hello\" hint=\"Reply\""));
+        org.junit.Assert.assertFalse(shade, shade.contains("493817"));
+        ReflectionHelpers.setStaticField(NotificationBridgeService.class, "protectedTexts", GuardText.freeze(new HashSet<>()));
+
+        // Nor does DroidPod's own page tell one of its secrets that way.
+        String own = BridgeService.PACKAGE;
+        Prefs.saveWebhook(TestApp.app(), "https://hooks.example.com/droidpod?token=t0k3n", "s3cr3t-s3cr3t", "");
+        a.clear().app("DroidPod", view(own, "FrameLayout", 0, 0, 320, 470).add(
+                view(own, "EditText", 0, 0, 320, 40).edit().text("Name").hint("s3cr3t-s3cr3t")));
+        String page = a.capture("{}") + a.capture("{\"format\":\"json\"}")
+                + a.service.find(new JSONObject("{\"editable\":true}"));
+        org.junit.Assert.assertTrue(page, page.contains("Name"));
+        org.junit.Assert.assertFalse(page, page.contains("s3cr3t-s3cr3t"));
+    }
+
+    @Test
+    public void controlsTellStateValueAndError() throws Exception {
+        String p = CHAT;
+        Node root = view(p, "FrameLayout", 0, 0, 320, 470).add(
+                view(p, "SeekBar", 0, 0, 320, 20).desc("Speed").state("25%").range(0, 200, 50),
+                view(p, "ProgressBar", 0, 20, 320, 40).range(0, 1, 0.37f),
+                view(p, "ProgressBar", 0, 40, 320, 60).desc("Loading").state("In progress").range(0, 0, 0),
+                view(p, "SeekBar", 0, 60, 320, 80).desc("Balance").range(-10, 10, -2.5f),
+                view(p, "EditText", 0, 80, 320, 100).edit().text("bad").error("Not a valid address"),
+                // What the label or a flag already says is not repeated.
+                view(p, "Button", 0, 100, 320, 120).click().desc("Airplane mode, Off").state("Off"),
+                view(p, "Button", 0, 120, 320, 140).click().desc("Connection").state("On"),
+                view(p, "Switch", 0, 140, 320, 160).click().check(true).text("Wi-Fi").state("on"),
+                view(p, "Switch", 0, 160, 320, 180).click().check(true).text("Charging").state("Turbo is charging"),
+                view(p, "TextView", 0, 180, 320, 200).select().text("Chats").state("Selected"),
+                // A row keeps its label, and the value in it a line of its own.
+                view(p, "LinearLayout", 0, 200, 320, 240).click().add(
+                        view(p, "TextView", 0, 200, 320, 220).text("Update.apk"),
+                        view(p, "TextView", 0, 220, 100, 240).text("12 MB"),
+                        view(p, "ProgressBar", 100, 220, 320, 240).desc("Download").range(0, 100, 37)),
+                view(p, "EditText", 0, 240, 320, 260).edit().password().text("hunter2").state("7 characters").error("hunter2 is too short"),
+                view(p, "TextView", 0, 260, 320, 280).text("Long").state("0123456789".repeat(13)).error("a\nb"));
+        Transcript log = new Transcript();
+        A11y a = new A11y();
+        a.app("Chat", root);
+        log.title("sliders, progress bars, switches and a rejected field");
+        log.text(a.capture("{}"));
+        log.title("the same as JSON");
+        log.text(a.capture("{\"format\":\"json\"}"));
+        Golden.check("tree-control-info", log.text());
+
+        // Protected text in a state or an error hides the row, as it does in a label.
+        Set<String> hidden = new HashSet<>();
+        GuardText.add(hidden, "Your code is 493817");
+        ReflectionHelpers.setStaticField(NotificationBridgeService.class, "protectedTexts", GuardText.freeze(hidden));
+        a.clear().app("Shade", view(SYSTEM_UI, "FrameLayout", 0, 0, 320, 470).add(
+                view(SYSTEM_UI, "TextView", 0, 0, 320, 40).text("Bank").state("Your code is 493817"),
+                view(SYSTEM_UI, "EditText", 0, 40, 320, 80).edit().text("Mail").error("Your code is 493817"),
+                view(SYSTEM_UI, "TextView", 0, 80, 320, 120).text("Alice")));
+        for (String params : new String[] {"{}", "{\"format\":\"json\"}"}) {
+            String seen = a.capture(params);
+            org.junit.Assert.assertTrue(seen, seen.contains("Alice"));
+            org.junit.Assert.assertFalse(seen, seen.contains("493817") || seen.contains("Bank") || seen.contains("Mail"));
+        }
+        ReflectionHelpers.setStaticField(NotificationBridgeService.class, "protectedTexts", GuardText.freeze(new HashSet<>()));
+
+        // DroidPod's own secrets are blanked out there too.
+        String own = BridgeService.PACKAGE;
+        Prefs.saveWebhook(TestApp.app(), "https://hooks.example.com/droidpod?token=t0k3n", "s3cr3t-s3cr3t", "");
+        a.clear().app("DroidPod", view(own, "FrameLayout", 0, 0, 320, 470).add(
+                view(own, "EditText", 0, 0, 320, 40).edit().hint("Webhook").state("s3cr3t-s3cr3t").error("s3cr3t-s3cr3t is wrong")));
+        String seen = a.capture("{}") + a.service.find(new JSONObject("{\"hint\":\"Webhook\"}"));
+        org.junit.Assert.assertTrue(seen, seen.contains("is wrong"));
+        org.junit.Assert.assertFalse(seen, seen.contains("s3cr3t"));
+    }
+
+    /** WebView 149 no longer puts these into the text and the state. */
+    @Test
+    public void groupsHaveNamesAndControlsTheirNewerStates() throws Exception {
+        String p = CHAT;
+        Node root = view(p, "FrameLayout", 0, 0, 320, 470).add(
+                view(p, "ListView", 0, 0, 320, 20).click().scroll().title("Month"),
+                Node.of(p, "com.google.android.material.navigation.NavigationView", 0, 20, 320, 40).title("Main menu"),
+                // A name of its own comes first.
+                view(p, "GridView", 0, 40, 320, 60).desc("Prices").title("Table 1"),
+                view(p, "ImageButton", 0, 60, 320, 80).click().tooltip("Archive"),
+                view(p, "Button", 0, 80, 320, 100).click().text("Send").tooltip("Send now"),
+                view(p, "EditText", 0, 100, 320, 120).edit().title("Not what it holds").newer("IS_REQUIRED", true),
+                view(p, "EditText", 0, 120, 320, 140).edit().password().text("hunter2").state("7 characters").newer("IS_REQUIRED", true),
+                view(p, "CheckBox", 0, 140, 320, 160).click().check(false).desc("All rows").newer("CHECKED", 2),
+                view(p, "CheckBox", 0, 160, 320, 180).click().check(false).desc("All cells").newer("CHECKED", 2).state("Partially Checked"),
+                view(p, "CheckBox", 0, 180, 320, 200).click().check(true).desc("Row 1").newer("CHECKED", 1),
+                view(p, "Button", 0, 200, 320, 220).click().text("More").newer("EXPANDED_STATE", 1),
+                view(p, "Button", 0, 220, 320, 240).click().text("Less").state("3 items").newer("EXPANDED_STATE", 3).newer("IS_REQUIRED", true),
+                // Said already.
+                view(p, "Button", 0, 240, 320, 260).click().text("Size (required)").newer("IS_REQUIRED", true),
+                view(p, "LinearLayout", 0, 260, 320, 300).click().add(
+                        view(p, "TextView", 0, 260, 320, 280).text("Colours"),
+                        view(p, "RadioGroup", 0, 280, 320, 300).title("Red or blue")),
+                // Android's notification shade has such boxes around each notification.
+                view(p, "FrameLayout", 0, 300, 320, 320).longClick().newer("EXPANDED_STATE", 1).add(
+                        view(p, "TextView", 0, 300, 320, 320).text("Backup is done")));
+        A11y a = new A11y();
+        a.app("Chat", root);
+        String tree = a.capture("{}");
+        for (String line : new String[] {
+                "ListView \"Month\" click scroll [0,0", "NavigationView \"Main menu\" [0,20", "GridView desc=\"Prices\" [0,40",
+                "ImageButton \"Archive\" click [0,60", "Button \"Send\" click [0,80", "EditText state=\"required\" edit [0,100",
+                "EditText state=\"required\" edit password(filled) [0,120",
+                "CheckBox desc=\"All rows\" state=\"partially checked\" click [0,140",
+                "CheckBox desc=\"All cells\" state=\"Partially Checked\" click [0,160",
+                "CheckBox desc=\"Row 1\" click checked [0,180",
+                "Button \"More\" state=\"collapsed\" click [0,200", "Button \"Less\" state=\"3 items, expanded, required\" click [0,220",
+                "Button \"Size (required)\" click [0,240", "LinearLayout \"Colours | Red or blue\" click [0,260"}) {
+            org.junit.Assert.assertTrue(line + "\n" + tree, tree.contains(line));
+        }
+        org.junit.Assert.assertFalse("a box without a name does not tell:\n" + tree, tree.contains("FrameLayout state="));
+
+        org.json.JSONArray nodes = a.service.captureScreen(new JSONObject("{\"format\":\"json\"}")).getJSONArray("nodes");
+        for (JSONObject n : new JSONObject[] {named(nodes, "All rows"), a.service.find(new JSONObject("{\"desc\":\"All rows\"}"))
+                .getJSONArray("matches").getJSONObject(0)}) {
+            org.junit.Assert.assertEquals("partially checked", n.getString("state"));
+            org.junit.Assert.assertFalse("neither true nor false: " + n, n.has("checked"));
+        }
+        org.junit.Assert.assertTrue(named(nodes, "Row 1").getBoolean("checked"));
+        org.junit.Assert.assertEquals("collapsed", named(nodes, "More").getString("state"));
+        org.junit.Assert.assertEquals("Month", named(nodes, "Month").getString("text"));
+    }
+
+    private static JSONObject named(org.json.JSONArray nodes, String name) throws Exception {
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.getJSONObject(i);
+            if (name.equals(n.optString("text")) || name.equals(n.optString("desc"))) return n;
+        }
+        throw new AssertionError(name + " is not in " + nodes);
+    }
+
+    /** A bar that moves is still the same bar, and never keeps the screen from counting as settled. */
+    @Test
+    public void movingValueChangesNeitherIdsNorFingerprint() throws Exception {
+        A11y a = new A11y();
+        Node bar = view(CHAT, "ProgressBar", 0, 0, 320, 40).desc("Download").state("37%").range(0, 100, 37);
+        a.app("Chat", view(CHAT, "FrameLayout", 0, 0, 320, 470).scroll().add(bar));
+        org.junit.Assert.assertTrue(a.capture("{}").contains("value=37/0..100"));
+        Method scan = PhoneAccessibilityService.class.getDeclaredMethod(
+                "scan", AccessibilityNodeInfo.class, String.class, boolean.class);
+        scan.setAccessible(true);
+        Method layout = PhoneAccessibilityService.class.getDeclaredMethod(
+                "layoutSignature", PhoneAccessibilityService.Watch.class, java.util.Map.class);
+        layout.setAccessible(true);
+        AccessibilityNodeInfo held = held(a, 1002);
+        Object before = scan.invoke(null, held, null, false);
+        Object layoutBefore = layout.invoke(a.service, null, null);
+        for (AccessibilityNodeInfo n : new AccessibilityNodeInfo[] {held, bar.info}) {
+            n.setStateDescription("38%");
+            n.setError("Paused");
+            n.setRangeInfo(new AccessibilityNodeInfo.RangeInfo(AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, 0, 100, 38));
+        }
+        org.junit.Assert.assertTrue(resolve(a, 1002), resolve(a, 1002).contains("ProgressBar"));
+        org.junit.Assert.assertEquals((Object) ReflectionHelpers.getField(before, "fingerprint"),
+                ReflectionHelpers.getField(scan.invoke(null, held, null, false), "fingerprint"));
+        org.junit.Assert.assertEquals(layoutBefore, layout.invoke(a.service, null, null));
+        org.junit.Assert.assertTrue(a.capture("{}").contains("value=38/0..100 error=\"Paused\""));
     }
 
     @Test
@@ -188,7 +425,7 @@ public class ScreenTreeTest {
 
     /** What one client did is not for another to read, with the guard on or off. */
     @Test
-    public void theActivityLogIsLeftOut() throws Exception {
+    public void ownerOnlyViewsAreLeftOut() throws Exception {
         // find waits for a screen that has just changed; the clock here only moves when told to.
         org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(5));
         String own = BridgeService.PACKAGE;
@@ -198,14 +435,17 @@ public class ScreenTreeTest {
                 view(own, "LinearLayout", 0, 40, 320, 400).id(own + ":id/activity_log").add(
                         view(own, "ListView", 0, 40, 320, 400).scroll().add(
                                 view(own, "TextView", 0, 40, 320, 80).text("Other Agent tapped"))),
+                view(own, "LinearLayout", 0, 80, 320, 400).id(own + ":id/connection_diagnostics").add(
+                        view(own, "TextView", 0, 80, 320, 140).text("Diagnostic sample")),
                 view(own, "TextView", 0, 400, 160, 440).text("Last: Other Agent").id(own + ":id/activity_log")));
         for (boolean guard : new boolean[] {true, false}) {
             TestApp.prefs().edit().putBoolean("sensitive_guard", guard).commit();
             for (String params : new String[] {"{}", "{\"format\":\"json\",\"only_interactive\":false}"}) {
                 String seen = a.capture(params);
                 org.junit.Assert.assertTrue(seen, seen.contains("Recent activity"));
-                org.junit.Assert.assertFalse(seen, seen.contains("Other Agent") || seen.contains("hidden_protected"));
+                org.junit.Assert.assertFalse(seen, seen.contains("Other Agent") || seen.contains("Diagnostic sample") || seen.contains("hidden_protected"));
             }
+            org.junit.Assert.assertEquals(0, a.service.find(new JSONObject("{\"text\":\"Diagnostic sample\"}")).getInt("count"));
             org.junit.Assert.assertEquals(0, a.service.find(new JSONObject("{\"text\":\"Other Agent tapped\"}")).getInt("count"));
         }
         // The same id in another app is that app's own business.
@@ -213,6 +453,131 @@ public class ScreenTreeTest {
         a.app("Chat", view(CHAT, "FrameLayout", 0, 0, 320, 470).add(
                 view(CHAT, "TextView", 0, 0, 320, 40).text("Alice").id(own + ":id/activity_log")));
         org.junit.Assert.assertTrue(a.capture("{}").contains("Alice"));
+    }
+
+    /** "Add to Inbox" looks like any button, and an agent only learned from a refused tap that it is the owner's. */
+    @Test
+    public void aTreeOfDroidPodsOwnWindowSaysSo() throws Exception {
+        String own = BridgeService.PACKAGE;
+        A11y a = new A11y();
+        a.app("DroidPod Inbox", view(own, "FrameLayout", 0, 0, 320, 470).add(
+                view(own, "Button", 0, 400, 160, 440).click().text("Add to Inbox")));
+        for (String params : new String[] {"{}", "{\"format\":\"json\"}"}) {
+            JSONObject screen = a.service.captureScreen(new JSONObject(params));
+            org.junit.Assert.assertTrue(screen.toString(), screen.toString().contains("Add to Inbox"));
+            org.junit.Assert.assertTrue(screen.toString(), screen.optBoolean("owner_only"));
+        }
+        a.clear();
+        a.app("Chat", view(CHAT, "FrameLayout", 0, 0, 320, 470).add(
+                view(CHAT, "Button", 0, 400, 160, 440).click().text("Add to Inbox")));
+        org.junit.Assert.assertFalse(a.service.captureScreen(new JSONObject()).has("owner_only"));
+    }
+
+    private static boolean isPicture(A11y a, String line, Node... kids) throws Exception {
+        a.clear().app("App", view(CHAT, "FrameLayout", 0, 0, 320, 470).add(kids));
+        String mark = " (a picture: phone_screenshot shows it)";
+        String tree = a.service.captureScreen(new JSONObject()).getString("tree");
+        org.junit.Assert.assertTrue("more than one: " + tree, tree.split(java.util.regex.Pattern.quote(mark), -1).length <= 2);
+        for (String s : tree.split("\n")) if (s.contains("] " + line)) return s.endsWith(mark);
+        return false;
+    }
+
+    /** The tree went from the line above a plan to the one below it, as if nothing were between them. */
+    @Test
+    public void aLargePictureWithoutWordsIsNamed() throws Exception {
+        A11y a = new A11y();
+        Node above = view(CHAT, "TextView", 0, 0, 320, 40).text("Write on the form"), undo = view(CHAT, "Button", 0, 440, 80, 470).click().text("Undo");
+        for (String cls : new String[] {"android.widget.Image", "android.view.SurfaceView", "org.maps.MapSurfaceView", "android.view.TextureView"}) {
+            Node canvas = Node.of(CHAT, cls, 0, 40, 320, 440);
+            String shown = ScreenTree.shortClass(cls);
+            org.junit.Assert.assertTrue(cls, isPicture(a, shown + " [0,40,320,440]", above, canvas, undo));
+            // Buttons over it change nothing.
+            org.junit.Assert.assertTrue(cls, isPicture(a, shown, above, canvas, view(CHAT, "Button", 280, 40, 320, 80).click().text("Fit")));
+            org.junit.Assert.assertFalse("small", isPicture(a, shown, above, Node.of(CHAT, cls, 0, 40, 320, 110), undo));
+            org.junit.Assert.assertFalse("says what it is", isPicture(a, shown, above, Node.of(CHAT, cls, 0, 40, 320, 440).desc("City map"), undo));
+        }
+        org.junit.Assert.assertTrue("a canvas with a text for old browsers", isPicture(a, "Image", above,
+                Node.of(CHAT, "android.widget.Image", 0, 40, 320, 440).add(view(CHAT, "TextView", 0, 40, 320, 60).text("Your browser cannot show this plan"))));
+        Node large = Node.of(CHAT, "android.widget.Image", 0, 40, 320, 300), small = Node.of(CHAT, "android.widget.Image", 0, 300, 320, 440);
+        org.junit.Assert.assertTrue(isPicture(a, "Image [0,40,320,300]", above, small, large));
+
+        // A photo or a month an app draws itself, but not what lies under or around words, nor a decoration.
+        for (Node n : new Node[] {view(CHAT, "ImageView", 0, 40, 320, 440), Node.of(CHAT, "android.view.View", 0, 40, 320, 440).click()}) {
+            String shown = ScreenTree.shortClass(n.info.getClassName());
+            org.junit.Assert.assertTrue(shown, isPicture(a, shown, above, n, undo));
+            org.junit.Assert.assertFalse(shown, isPicture(a, shown, above, n, view(CHAT, "TextView", 20, 100, 200, 140).text("Welcome")));
+            n.info.setBoundsInScreen(new Rect(0, 40, 320, 260));
+            org.junit.Assert.assertFalse(shown, isPicture(a, shown, above, n, undo));
+        }
+        // An empty list, the rest of a short page and a plain view are just empty.
+        for (Node n : new Node[] {view(CHAT, "ListView", 0, 40, 320, 440).scroll(), Node.of(CHAT, "android.view.View", 0, 40, 320, 440),
+                view(CHAT, "FrameLayout", 0, 40, 320, 440).click()}) {
+            org.junit.Assert.assertFalse(isPicture(a, ScreenTree.shortClass(n.info.getClassName()), above, n, undo));
+        }
+    }
+
+    private static Node page(String role, String cls, int l, int t, int r, int b) {
+        Node n = Node.of(CHAT, cls, l, t, r, b);
+        n.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", role);
+        return n;
+    }
+
+    /** Samsung Internet draws every page on a SurfaceView. With the page's words in the tree that is no reason for a picture. */
+    @Test
+    public void whatABrowserDrawsItsPageOnIsNoPicture() throws Exception {
+        A11y a = new A11y();
+        // An app of its own can have a map under such a page.
+        org.junit.Assert.assertTrue(isPicture(a, "SurfaceView", Node.of(CHAT, "android.view.SurfaceView", 0, 0, 320, 470),
+                page("rootWebArea", "android.webkit.WebView", 0, 40, 320, 440).add(page("button", "android.widget.Button", 0, 400, 320, 440).text("Scan"))));
+        android.content.ComponentName main = new android.content.ComponentName(CHAT, CHAT + ".Main");
+        android.content.IntentFilter browser = new android.content.IntentFilter(android.content.Intent.ACTION_MAIN);
+        browser.addCategory(android.content.Intent.CATEGORY_APP_BROWSER);
+        browser.addCategory(android.content.Intent.CATEGORY_DEFAULT);
+        shadowOf(TestApp.app().getPackageManager()).addActivityIfNotPresent(main);
+        shadowOf(TestApp.app().getPackageManager()).addIntentFilterForActivity(main, browser);
+        for (boolean reads : new boolean[] {true, false}) {
+            for (boolean canvas : new boolean[] {false, true}) {
+                Node web = page("rootWebArea", "android.webkit.WebView", 0, 40, 320, 440);
+                if (reads) web.add(page("staticText", "android.widget.TextView", 0, 40, 320, 60).text("Welcome"));
+                if (canvas) web.add(page("canvas", "android.widget.Image", 0, 60, 320, 440));
+                Node surface = Node.of(CHAT, "android.view.SurfaceView", 0, 0, 320, 470);
+                org.junit.Assert.assertEquals(reads + " " + canvas, !reads && !canvas, isPicture(a, "SurfaceView", surface, web));
+                if (canvas) org.junit.Assert.assertTrue(isPicture(a, "Image", surface, web));
+            }
+        }
+        // A map beside a page of help is one.
+        org.junit.Assert.assertTrue(isPicture(a, "SurfaceView", Node.of(CHAT, "android.view.SurfaceView", 0, 0, 320, 300),
+                page("rootWebArea", "android.webkit.WebView", 0, 300, 320, 470).add(page("staticText", "android.widget.TextView", 0, 300, 320, 320).text("Help"))));
+    }
+
+    /** A browser left the text of a large part of an article out, and the lines around it looked like all there is. */
+    @Test
+    public void aLargeEmptyPartOfAPageIsNamed() throws Exception {
+        A11y a = new A11y();
+        String mark = "View [0,60,320,300] (nothing to read in it: phone_screenshot shows what is there; if that is text, reload the page)";
+        for (String what : new String[] {"empty", "small", "words over it", "a picture in it", "narrow", "an app's own", "nothing else", "bars over it",
+                "more of it below", "lines from the top down"}) {
+            Node web = page("rootWebArea", "android.webkit.WebView", 0, 0, 320, 470);
+            if (!what.equals("nothing else")) web.add(page("staticText", "android.widget.TextView", 0, 0, 320, 50).text("In this article"));
+            Node part = what.equals("an app's own") ? Node.of(CHAT, "android.view.View", 0, 60, 320, 300)
+                    : page("genericContainer", "android.view.View", 0, 60, what.equals("narrow") ? 100 : 320, what.equals("small") ? 90 : 300);
+            if (what.equals("a picture in it")) part.add(page("image", "android.widget.Image", 0, 60, 320, 300));
+            web.add(part);
+            if (what.equals("bars over it")) {
+                web.add(page("link", "android.view.View", 0, 70, 100, 90).text("Menu"), page("link", "android.view.View", 0, 95, 100, 115).text("Search"),
+                        page("button", "android.widget.Button", 260, 270, 310, 290).text("Top"));
+            }
+            if (what.equals("more of it below")) part.add(page("staticText", "android.widget.TextView", 0, 300, 320, 300).text("Later").invisible());
+            for (int y = 62; what.equals("lines from the top down") && y < 180; y += 30) {
+                web.add(page("staticText", "android.widget.TextView", 0, y, 320, y + 25).text("Line " + y));
+            }
+            if (what.equals("words over it")) web.add(page("staticText", "android.widget.TextView", 0, 100, 320, 120).text("One"));
+            a.clear().app("Browser", view(CHAT, "FrameLayout", 0, 0, 320, 470).add(web));
+            String tree = a.service.captureScreen(new JSONObject()).getString("tree");
+            boolean named = what.equals("empty") || what.equals("nothing else") || what.equals("bars over it");
+            org.junit.Assert.assertEquals(what + ": " + tree, named, tree.contains(mark));
+            org.junit.Assert.assertEquals(what + ": " + tree, named, tree.contains("nothing to read in it"));
+        }
     }
 
     @Test
@@ -312,7 +677,7 @@ public class ScreenTreeTest {
                 new Rect(0, 233, 320, 237), null);
         a.app("Chat", view(CHAT, "FrameLayout", 0, 24, 320, 300).add(
                 view(CHAT, "EditText", 0, 260, 320, 300).edit().focus().hint("Message")));
-        log.title("eight windows: DroidPod's overlays are not listed, the list stops at five, the keyboard is noticed");
+        log.title("eight windows: DroidPod's overlays are not listed, five of the others and every app are, the keyboard is noticed");
         log.text(a.capture("{}"));
         shadowOf(ime).setBoundsInScreen(new Rect());
         log.title("a keyboard window without a size does not count as showing");
@@ -380,6 +745,8 @@ public class ScreenTreeTest {
         log.title("which ids still name a view (the latest tree is the 3000s)");
         log.text(resolve(a, 1002) + resolve(a, 2002) + resolve(a, 3001) + resolve(a, 3004) + resolve(a, 3005)
                 + resolve(a, 3000) + resolve(a, 0) + resolve(a, -1) + resolve(a, 103002));
+        InputPauseGuard.beforeInput(a.service);
+        log.text("  after an input:\n" + resolve(a, 1002) + resolve(a, 2002) + resolve(a, 3001));
 
         log.title("after the views change");
         // Robolectric hands the service copies of the nodes, so each change is made on the copy it kept.

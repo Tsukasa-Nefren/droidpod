@@ -20,6 +20,7 @@ import org.w3c.dom.NodeList;
 interface UiStrings {
     enum Key {
         SETUP_STEP_NOTIFICATIONS_TITLE("setup_step_notifications_title"),
+        ACCESSIBILITY_UNBOUND_TITLE("accessibility_unbound_title"),
         SETUP_STEP_ACCESSIBILITY_TITLE("setup_step_accessibility_title"),
         SETUP_STEP_NOTIFICATION_ACCESS_TITLE("setup_step_notification_access_title"),
         SETUP_STEP_NOTIFICATION_ACCESS_UNBOUND_TITLE("setup_step_notification_access_unbound_title"),
@@ -129,6 +130,9 @@ interface UiStrings {
         ALERT_KEY_EXPIRED_BODY("alert_key_expired_body"),
         ALERT_NEEDS_LOGIN_TITLE("alert_needs_login_title"),
         ALERT_NEEDS_LOGIN_BODY("alert_needs_login_body"),
+        ALERT_ACCESSIBILITY_TITLE("alert_accessibility_title"),
+        ALERT_ACCESSIBILITY_BODY("alert_accessibility_body"),
+        ALERT_ACCESSIBILITY_UNBOUND_BODY("alert_accessibility_unbound_body"),
         ALERT_BATTERY_TITLE("alert_battery_title"),
         ALERT_BATTERY_BODY("alert_battery_body"),
         ALERT_KEY_EXPIRING_TITLE("alert_key_expiring_title"),

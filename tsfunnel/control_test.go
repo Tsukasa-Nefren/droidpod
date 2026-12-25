@@ -43,7 +43,7 @@ func TestControlRequiresLocalSecret(t *testing.T) {
 	ctl := newControlServer(t, app)
 	calls := [][2]string{
 		{"GET", "/control/status"}, {"POST", "/control/revoke"}, {"POST", "/control/revoke_all"},
-		{"POST", "/control/pause"}, {"POST", "/control/webhook"}, {"POST", "/control/network"},
+		{"POST", "/control/pause"}, {"POST", "/control/webhook"}, {"POST", "/control/funnel-check"}, {"POST", "/control/network"},
 	}
 	const body = `{"paused":true,"url":"http://hooks.example/","event":"test"}`
 
@@ -88,7 +88,7 @@ func TestControlRequiresLocalSecret(t *testing.T) {
 
 func TestControlIsNotReachableThroughTheFunnel(t *testing.T) {
 	_, _, srv := newTestApp(t)
-	for _, path := range []string{"/control/status", "/control/revoke", "/control/revoke_all", "/control/pause", "/control/webhook", "/control/network"} {
+	for _, path := range []string{"/control/status", "/control/revoke", "/control/revoke_all", "/control/pause", "/control/webhook", "/control/network", "/control/funnel-check"} {
 		req, _ := http.NewRequest("POST", srv.URL+path, strings.NewReader(`{"paused":true,"url":"http://hooks.example/","event":"test"}`))
 		req.Header.Set("X-Local-Secret", "secret")
 		resp, err := http.DefaultClient.Do(req)
@@ -260,6 +260,9 @@ func TestRevokeSingleClientLeavesOthersIntact(t *testing.T) {
 	if status != http.StatusOK || out["ok"] != true || out["client_id"] != first || out["revoked_tokens"] != float64(1) {
 		t.Fatalf("revoke first: status %d body %v", status, out)
 	}
+	if out["display_in_use"] != false {
+		t.Errorf("nobody else has the screen: %v", out)
+	}
 	if snap := app.lease.snapshot(""); snap != nil {
 		t.Errorf("revoked client's lease was not cleared: %+v", snap)
 	}
@@ -300,8 +303,8 @@ func TestRevokeSingleClientLeavesOthersIntact(t *testing.T) {
 		t.Fatalf("acquire for second: %+v", conflict)
 	}
 	rel2()
-	if status, _ := control(t, ctl, "secret", "POST", "/control/revoke", `{"client_id":"`+third+`"}`); status != http.StatusOK {
-		t.Fatalf("revoke third: status %d, want 200", status)
+	if status, out := control(t, ctl, "secret", "POST", "/control/revoke", `{"client_id":"`+third+`"}`); status != http.StatusOK || out["display_in_use"] != true {
+		t.Fatalf("revoke third while second has the screen: status %d body %v", status, out)
 	}
 	if snap := app.lease.snapshot(second); snap == nil || snap.Mine == nil || !*snap.Mine {
 		t.Errorf("revoking third disturbed second's lease: %+v", snap)

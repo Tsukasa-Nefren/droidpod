@@ -4,7 +4,7 @@
 
 ## Quick start
 
-You need an ARM phone (64-bit `arm64-v8a` or 32-bit `armeabi-v7a`) running Android 9 or newer
+You need an Android 9+ device (`arm64-v8a`, `armeabi-v7a` or `x86_64`)
 and a free [Tailscale](https://tailscale.com) account.
 A spare phone is strongly recommended; see [Security and privacy](security.md).
 
@@ -12,21 +12,32 @@ A spare phone is strongly recommended; see [Security and privacy](security.md).
 
 > **Upgrading from v0.5.0?** Install v0.6.0 or later for security fixes.
 
-Download `droidpod-<version>.apk` (64-bit ARM, `arm64-v8a`, for most phones) or
-`droidpod-<version>-armeabi-v7a.apk` (32-bit ARM) from [Releases](https://github.com/HyunSeob/droidpod/releases)
-(check it against `SHA256SUMS.txt`), or [build it yourself](development.md#build-from-source), and install it.
+Choose the APK for your Android system from [Releases](https://github.com/HyunSeob/droidpod/releases).
+
+- 64-bit ARM (`arm64-v8a`, most phones) — `droidpod-<version>.apk`
+- 32-bit ARM (`armeabi-v7a`) — `droidpod-<version>-armeabi-v7a.apk`
+- 64-bit x86 (`x86_64`, including Android emulators) — `droidpod-<version>-x86_64.apk`
+
+Check the file against `SHA256SUMS.txt` before installing it, or [build it yourself](development.md#build-from-source).
 Android will ask you to allow installs from your browser or file manager.
+
+- **Samsung: "Unknown app blocked"**, or the switch for USB or wireless debugging is grey. Turn off **Settings →
+  Security and privacy → Auto Blocker** (on One UI 8.5 also **Turn on automatically**), install, then turn it on
+  again if you like.
+- **Play Protect: "App blocked to protect your device".** Install from a computer with `adb install`. If you
+  cannot, pause **Play Store → profile picture → Play Protect → Settings → Scan apps** for the installation and
+  turn it on again right after.
 
 ### 2. Allow restricted settings (Android 13+)
 
-Android blocks Accessibility and Notification access for apps installed outside the Play Store until you
-lift the restriction by hand:
+Android can refuse Accessibility and Notification access to an app installed outside the Play Store until you
+lift the restriction by hand. The menu entry for that appears only after Android has refused once, so:
 
-1. Open DroidPod and tap **Open App Info** in the setup prompt (or long-press the app icon → **App info**).
-2. Open the **⋮** menu in the top right and choose **Allow restricted settings**, then confirm with your PIN.
-
-If the menu entry is missing, try to switch on DroidPod under Accessibility once, dismiss the
-"Restricted setting" dialog, and look again. The entry only appears after Android has blocked you once.
+1. Try to switch DroidPod on under Accessibility (on Samsung: **Accessibility → Installed apps**).
+2. If Android shows "Restricted setting", close the message.
+3. In DroidPod tap **Open App Info** in the setup prompt (or long-press the app icon → **App info**), open the
+   **⋮** menu in the top right, choose **Allow restricted settings** and confirm with your PIN.
+4. Switch DroidPod on again.
 
 ### 3. Grant the permissions
 
@@ -36,7 +47,7 @@ The first-run setup flow walks through five checks one step at a time and moves 
 | --- | --- |
 | **Notifications** | Shows the status notification that keeps the server alive |
 | **Accessibility service** | Reads the screen and performs taps, typing and scrolling |
-| **Notification access** | Reads notifications and sends inline replies |
+| **Notification access** | Reads notifications, sends inline replies, opens or dismisses notifications and presses their buttons |
 | **Battery optimization** | Stops Android from freezing the server in the background |
 | **Tailscale & Funnel** | Puts the phone online (next step). Reads **Tailscale (Tailnet only)** in that mode |
 
@@ -87,11 +98,19 @@ Menu names move around between app versions; look for "connector" or "remote MCP
 The client opens DroidPod's consent page in your browser. Type the **6-digit pairing code** shown in the
 app and tap **Approve and connect**. No separate DroidPod account or password is needed.
 
+DroidPod keeps clients out of each other's way, and so it does with agents that share one pairing but have a
+connection each, such as the threads of a desktop app. Agents that share a connection are not kept apart. If your
+app does not send the `Mcp-Session-Id` it gets, add the server once per agent, under a different name each, and pair
+each one. Check that the app lists that many clients.
+
 #### Connecting without a localhost callback (v0.7.0+)
 
-If Pickle or Meta Muse says it cannot add an MCP server, ask it to check whether it can use
-HTTPS directly, keep tokens private and call MCP. A Client ID comes from OAuth registration.
-Never enter the phone's pairing code in a Client ID or secret field.
+Pickle has no custom MCP connector menu, so it may refuse on the first try if it looks only for
+one. Ask it to use its shell or HTTP tool (`curl` or Python) to send HTTPS requests directly, save
+the token privately in a workspace file (never in chat or logs), and follow the Device Flow
+instructions. If Meta Muse or another agent says it cannot add an MCP server, ask it to check the
+same direct HTTPS route. A Client ID comes from OAuth registration. Never enter the phone's pairing
+code in a Client ID or secret field.
 
 If Dots, Pickle or another agent shows a blocked localhost page, ask it to call `phone_status` first.
 If that works, keep the connection. Otherwise, an agent that can make authenticated HTTP requests
@@ -124,6 +143,9 @@ Once everything works, consider starring [DroidPod on GitHub](https://github.com
 
 ### If setup stalls
 
+- **No connection after a restart of the phone.** A phone with a PIN can be reached again only once it has been
+  unlocked. Samsung phones can restart by themselves: see **Settings → Security and privacy → More security
+  settings → Inactivity restart** and **Settings → Device care → Auto optimization → Auto restart**.
 - **“This client is not registered with DroidPod.”** The phone did not recognize the connector’s
   client ID. This check happens before the pairing code is checked. Compare the connector’s MCP URL
   with the current one on the phone, including any hostname suffix. Remove the existing connection from
@@ -164,6 +186,103 @@ Tailnet Only mode: it is not a device of your tailnet.
 The hostname still appears in public Certificate Transparency logs in both modes, because the certificate
 is a public one.
 
+### Accessibility disconnects
+
+If screen controls stop but notification replies still work, open **Settings → Network → Connection
+diagnostics** in DroidPod before restarting or changing settings. Compare the Accessibility setting
+and connection, the UTC times of connection, unbind and service destruction, and **Last app exit**.
+An unbind means Android disconnected the service. The app process can keep running. A process exit
+may be older than the incident, and Android may omit callbacks when ending a process.
+
+The home screen, **Settings → System checks** and `phone_status` say which of the two it is: switched
+off, or switched on and not connected. After an update or a restart Android can take a moment to connect
+it. When the service has been missing in two of the checks DroidPod makes every five minutes, it posts
+one alert, if notifications are allowed; a connection clears it. If the service stays disconnected,
+switch DroidPod off and back on in Android Accessibility settings, or restart the phone. DroidPod never
+changes the switch itself.
+
+On OxygenOS, if the clone chooser coincides with a disconnect, try opening the intended copy
+manually and leaving it open. Check the connection before resuming screen controls. This is a
+[reported workaround](https://github.com/HyunSeob/droidpod/issues/91). The trigger remains unconfirmed.
+
+### Connection diagnostics
+
+If a client cannot reconnect after an update, open **Settings → Network → Connection diagnostics**
+on the phone before restarting anything. Leave the screen open, retry a read-only request such as
+`phone_status` from the affected client, and allow a few seconds for the next local status poll.
+Compare the client's attempt time with the UTC times on the phone. A dash means no observation.
+
+- **Local control** shows the last sync with the embedded server. **RPC listening** and **Last RPC**
+  describe the opposite direction, from the server to Android. Authenticated file uploads and
+  downloads also count as RPC arrivals. A local port can be open while the
+  two processes cannot communicate. A failed bind or a rejected local connection alone cannot tell
+  you which process owns a port.
+- **Listener ready** records startup on the phone. It cannot confirm that traffic reaches the phone.
+  The sample shows Tailscale health, the last accepted connection, TLS successes and failures
+  (including timeouts), and the latest HTTP and MCP arrivals. Counts cover one server run. If the
+  control link fails, the app labels its saved sample separately. Its timestamp is the last
+  successful observation, even if the counters stayed the same. Check its date and network mode.
+  Tailscale shows **Online** only when the backend is running, the node is online and its key
+  has not expired.
+- **Last MCP request** advances even for a rejected request. Other clients can also move it.
+  An existing connection can carry requests without a new handshake. If the client times out and
+  none of the times change, the phone may never have seen that attempt.
+- **Check Public Funnel** makes a fresh, anonymous HTTPS request to this phone's own `/health`
+  endpoint, with a 15-second budget. It follows no redirects and sends no report. TCP and TLS
+  times are measured from the start of the check. If a stage fails, later times stay blank.
+  The check contributes to accepted connections and TLS counts. Its marked HTTP request is
+  excluded from **Last HTTP**, and it never calls MCP. A success only confirms the route from this
+  phone. DNS, routing and ingress can differ for another device or a cloud connector. A failure
+  can also be local, for example when DNS returns a private address. Tailnet Only has no public check.
+- **DroidPod checks the public path itself too.** In Public Funnel mode, when nobody has connected from
+  outside for 15 minutes of awake time, it asks for its own `/health` at every public address of the phone.
+  If the relays answer but none leads to the phone, twice in a row, the server restarts to register anew:
+  at once, then after 15 minutes, one hour and six hours at the earliest, until a check of its own succeeds again. It
+  waits for a running request, and up to half an hour for clients that are at work on a connection they have.
+  It does nothing when the name does not resolve, no relay answers, or a connection did arrive. A longer
+  sleep of the phone ends with a refresh of its Tailscale connections, at most every five minutes.
+
+**Copy diagnostics** puts the displayed report on the clipboard, marked sensitive. Review it and
+paste it only where you choose. It contains versions, Android API level, times, counts and fixed
+status labels, and for the last eight calls that took five seconds or longer the name of the action and what the
+time went into (`phone_wait` left out). It omits addresses, personal identifiers, credentials, request and screen contents,
+and raw logs. No diagnostic server receives it. The report is unavailable to MCP, including through
+DroidPod's own screen and clipboard tools.
+
+The app keeps up to 24 recent events and the latest listener sample in private storage across
+updates. Android 11 and later may also supply a previous app exit time and reason. Abrupt exits
+can leave gaps, and older versions cannot supply events they never recorded. Opening or copying
+diagnostics does not restart the node, change network mode or reset pairing.
+
+### Diagnosing TLS delays
+
+Public Funnel offers HTTP/2 and HTTP/1.1. With HTTP/2 a client can keep the MCP event stream open and
+send commands on the same connection. Both network modes support HTTP/1.1 keep-alive. If you control
+the client, use one HTTP client with a connection pool across calls. A new process per call loses the pool.
+
+With Android debugging available, reproduce the delay and look for the next 30-second summary.
+Only active intervals produce a line. Share only the numeric summary, never the full device log.
+
+```sh
+adb logcat -s DroidPod:I | grep -F '[Transport] tls_ok='
+```
+
+- `http1` and `http2` count requests. `reused` counts every request after the first on a connection,
+  even if the first was in an earlier interval. All clients and routes contribute. A client can open
+  a connection in advance and never send a request, so use `reused / (http1 + http2)` to estimate
+  the share of requests that reused a connection when there is traffic.
+- `tls_ok` counts completed handshakes, including `resumed` sessions on new connections.
+  `tls_avg_ms` and `tls_max_ms` measure successful handshakes from acceptance on the phone.
+  `failed` includes the `timeout` subset. Only errors reported as timeouts on the phone count toward
+  `timeout`. A slow certificate lookup can end in another error even after the socket deadline.
+  `failed_max_ms` measures the longest failed attempt.
+- In Public Funnel mode, `hello_max_ms` measures time from acceptance to processing ClientHello,
+  and `cert_max_ms` measures the certificate lookup. These maxima may come from different connections.
+  Tailnet Only leaves both fields at zero.
+
+Compare these timings with the client's TLS timing. The phone cannot measure delays before it accepts
+a connection. A client can time out before the phone sees an attempt at all.
+
 ## Updating
 
 DroidPod looks for a new release on GitHub once a day. When there is one, a notification and a card on
@@ -183,9 +302,13 @@ An agent with control access hears about the new version too and can install it 
 [`phone_update`](tools.md#updating-droidpod). Two switches under **Settings → Updates** turn off the daily
 check and updates by agents.
 
+On a Samsung phone, **Auto Blocker** (**Settings → Security and privacy**) stops updates: turn it off, update, and
+turn it on again.
+
 **The first version that can do this has to be installed by hand**, over the version you have, like any
 later one if you prefer: download the APK from [Releases](https://github.com/HyunSeob/droidpod/releases) and
-open it. A copy you built yourself is signed with another key and cannot update itself; see
+open it. A copy you built yourself is signed with another key and cannot update itself, so it shows new
+releases in the app but sends no notification; see
 [Build from source](development.md#build-from-source).
 
 ## Tested on
@@ -227,16 +350,16 @@ Things to expect elsewhere:
 
 - **Battery managers.** MIUI / HyperOS, One UI, ColorOS and others kill background apps far more
   aggressively than AOSP. Besides the in-app battery step you may need the vendor's own switches
-  (autostart, "no restrictions", locking the app in recents). [dontkillmyapp.com](https://dontkillmyapp.com)
+  (autostart, "no restrictions", locking the app in recents). On Samsung, add DroidPod to **Settings → Battery →
+  Background usage limits → Never sleeping apps**. [dontkillmyapp.com](https://dontkillmyapp.com)
   lists them per manufacturer.
 - **Waking the screen** from a background service works on the project's phone; some devices refuse it, in
   which case tools answer `wake_failed`.
 - **Opening a lock screen that needs no PIN.** MIUI / HyperOS and others can keep apps from showing over the
   lock screen. DroidPod then swipes up instead, unless something covers the lock screen (a call, an alarm)
   or a protected app was in use when the phone locked. If neither works, the tools answer `device_locked`.
-- **CPU architectures.** Releases include both `arm64-v8a` (`droidpod-<version>.apk`) and
-  32-bit ARM `armeabi-v7a` (`droidpod-<version>-armeabi-v7a.apk`) APKs. The build script does not
-  support x86 or x86_64.
+- **CPU architectures.** Use the [matching APK](#1-install-the-apk) for the Android system image.
+  There is no 32-bit x86 build.
 - **Older Android.** The minimum is Android 9. On Android 10 and older, screenshots work only after you tap
   **Enable screenshots** in the app. `phone_key` and reading a field's IME action need Android 13.
 
@@ -248,8 +371,8 @@ Reports from other devices, good or bad, are very welcome, above all for Android
   that use it to disable autocorrect.
 - Recent activity records calls that reached the MCP handler. Requests refused before that (while paused, or
   with an invalid token) are not listed.
-- `last_actions`, `operation_id` results and the 60 s duplicate guard live in memory and reset when the app
-  process restarts.
+- `last_actions`, the `operation_id` results of file transfers and the 60 s duplicate guard live in memory and
+  reset when the app process restarts.
 - Client registration is open (as dynamic registration requires). At most 50 registrations that never
   completed pairing are kept; beyond that the oldest are dropped, so a client that registered long ago
   without pairing may have to register again. Paired clients are never dropped, and only they count as

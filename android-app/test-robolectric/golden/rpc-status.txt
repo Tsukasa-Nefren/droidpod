@@ -8,6 +8,7 @@
     "network_mode": "funnel",
     "mcp_url": "",
     "accessibility_enabled": false,
+    "accessibility_configured": false,
     "notification_listener_enabled": false,
     "battery_optimization_ignored": false,
     "power_save_mode": false,
@@ -22,11 +23,11 @@
     "issues": [
       {
         "code": "accessibility_disabled",
-        "user_action": "Enable DroidPod under Settings > Accessibility (on Android 13+, first open App info > menu > Allow restricted settings)."
+        "user_action": "Enable DroidPod under Settings > Accessibility (Samsung: > Installed apps). If Android 13+ refuses with \"Restricted setting\", open App info > menu > Allow restricted settings, then enable it again."
       },
       {
         "code": "notification_listener_disabled",
-        "user_action": "Enable Notification access for DroidPod under Settings > Notifications > Notification access."
+        "user_action": "Enable Notification access for DroidPod: the DroidPod app opens that page under Settings > System checks."
       },
       {
         "code": "battery_optimization_active",
@@ -43,6 +44,7 @@
       "state": "idle"
     },
     "last_actions": [],
+    "last_actions_note": "DroidPod started at <ts>. Inputs from before that are not listed here, so one that is missing may still have gone out.",
     "model": "robolectric",
     "android": "15",
     "sdk": 35
@@ -69,6 +71,7 @@
     "network_mode": "tailnet",
     "mcp_url": "https:\/\/pixel.tail1234.ts.net\/mcp",
     "accessibility_enabled": false,
+    "accessibility_configured": false,
     "notification_listener_enabled": false,
     "battery_optimization_ignored": true,
     "power_save_mode": false,
@@ -83,11 +86,11 @@
     "issues": [
       {
         "code": "accessibility_disabled",
-        "user_action": "Enable DroidPod under Settings > Accessibility (on Android 13+, first open App info > menu > Allow restricted settings)."
+        "user_action": "Enable DroidPod under Settings > Accessibility (Samsung: > Installed apps). If Android 13+ refuses with \"Restricted setting\", open App info > menu > Allow restricted settings, then enable it again."
       },
       {
         "code": "notification_listener_disabled",
-        "user_action": "Enable Notification access for DroidPod under Settings > Notifications > Notification access."
+        "user_action": "Enable Notification access for DroidPod: the DroidPod app opens that page under Settings > System checks."
       },
       {
         "code": "tailscale_key_expiring_soon",
@@ -132,6 +135,7 @@
         "took_ms": <took_ms>
       }
     ],
+    "last_actions_note": "DroidPod started at <ts>. Inputs from before that are not listed here, so one that is missing may still have gone out.",
     "model": "robolectric",
     "android": "15",
     "sdk": 35
@@ -155,6 +159,7 @@
     "network_mode": "tailnet",
     "mcp_url": "https:\/\/pixel.tail1234.ts.net\/mcp",
     "accessibility_enabled": false,
+    "accessibility_configured": false,
     "notification_listener_enabled": false,
     "battery_optimization_ignored": true,
     "power_save_mode": false,
@@ -169,11 +174,11 @@
     "issues": [
       {
         "code": "accessibility_disabled",
-        "user_action": "Enable DroidPod under Settings > Accessibility (on Android 13+, first open App info > menu > Allow restricted settings)."
+        "user_action": "Enable DroidPod under Settings > Accessibility (Samsung: > Installed apps). If Android 13+ refuses with \"Restricted setting\", open App info > menu > Allow restricted settings, then enable it again."
       },
       {
         "code": "notification_listener_disabled",
-        "user_action": "Enable Notification access for DroidPod under Settings > Notifications > Notification access."
+        "user_action": "Enable Notification access for DroidPod: the DroidPod app opens that page under Settings > System checks."
       },
       {
         "code": "tailscale_key_expired",
@@ -210,6 +215,7 @@
         "took_ms": <took_ms>
       }
     ],
+    "last_actions_note": "DroidPod started at <ts>. Inputs from before that are not listed here, so one that is missing may still have gone out.",
     "model": "robolectric",
     "android": "15",
     "sdk": 35
@@ -284,12 +290,12 @@
 == status issues, every service enabled and every permission granted
   []
 == status issues, one missing at a time
-  [{"code":"accessibility_disabled","user_action":"Enable DroidPod under Settings > Accessibility (on Android 13+, first open App info > menu > Allow restricted settings)."}]
-  [{"code":"notification_listener_disabled","user_action":"Enable Notification access for DroidPod under Settings > Notifications > Notification access."}]
+  [{"code":"accessibility_disabled","user_action":"Enable DroidPod under Settings > Accessibility (Samsung: > Installed apps). If Android 13+ refuses with \"Restricted setting\", open App info > menu > Allow restricted settings, then enable it again."}]
+  [{"code":"notification_listener_disabled","user_action":"Enable Notification access for DroidPod: the DroidPod app opens that page under Settings > System checks."}]
   [{"code":"battery_optimization_active","user_action":"Set DroidPod battery usage to Unrestricted under Settings > Apps > DroidPod > Battery so Android does not stop it in the background."}]
   [{"code":"post_notifications_denied","user_action":"Allow notifications for DroidPod under Settings > Apps > DroidPod > Notifications so the foreground service status stays visible."}]
 == status issues, granted but not connected
-  [{"code":"notification_listener_unbound","user_action":"Notification access is granted for DroidPod, but Android has not connected the listener. Right after an update this can take a moment. If it stays, turn Notification access for DroidPod off and on again under Settings > Notifications > Notification access."}]
+  [{"code":"notification_listener_unbound","user_action":"Notification access is granted for DroidPod, but Android has not connected the listener. Right after an update this can take a moment. If it stays, turn Notification access for DroidPod off and on again: the DroidPod app opens that page under Settings > System checks."}]
 == status issues, revoked but still connected
   []
 == status issues, expiring soon without a date

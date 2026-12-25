@@ -36,6 +36,11 @@ final class PixelSamplerTest {
         Check.that(small.cols * small.rows <= 9, "max_samples is respected: " + small.cols + "x" + small.rows);
         Check.that(small.step > 1, "step grows to fit max_samples");
 
+        PixelSampler.Grid one = PixelSampler.grid(new int[1000 * 700], 1000, 700, 0, 0, 1000, 700, 0, 1);
+        Check.eq(1, one.colors.length, "max_samples 1 is one sample, however large the region");
+        PixelSampler.Grid few = PixelSampler.grid(new int[1000 * 700], 1000, 700, 0, 0, 1000, 700, 200, 6);
+        Check.that(few.colors.length <= 6, "a step of 200 is raised as well: " + few.cols + "x" + few.rows);
+
         PixelSampler.Grid clipped = PixelSampler.grid(px, w, h, 8, 8, 100, 100, 1, 100);
         Check.eq(8, clipped.x, "region clipped to bounds x");
         Check.eq(2, clipped.width, "region clipped to bounds width");

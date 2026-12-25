@@ -29,8 +29,9 @@ final class MainUi {
 
     /** What a tap does. */
     enum Act {
-        /** Pause or resume. */
-        TOGGLE_PAUSE,
+        /** A stale Pause button must never resume after a hardware pause. */
+        PAUSE,
+        RESUME,
         /** Open {@link Action#url}, a link that came from tsfunnel, after the check every such link gets. */
         OPEN_TAILSCALE,
         /** Open {@link Action#url}, a link written into the app. */
@@ -94,6 +95,8 @@ final class MainUi {
         boolean paused;
         boolean notifOk;
         boolean accessOk;
+        /** Switched on in the system settings, but not connected. */
+        boolean accessUnbound;
         boolean listenerOk;
         /** Access is granted in system settings, whether or not Android has connected the listener. */
         boolean listenerGranted;
@@ -139,6 +142,7 @@ final class MainUi {
     boolean paused;
     boolean notifOk;
     boolean accessOk;
+    boolean accessUnbound;
     boolean listenerOk;
     boolean listenerGranted;
     boolean batteryOk;
@@ -277,6 +281,7 @@ final class MainUi {
         ui.paused = paused;
         ui.notifOk = notifOk;
         ui.accessOk = accessOk;
+        ui.accessUnbound = !accessOk && in.accessUnbound;
         ui.listenerOk = listenerOk;
         ui.listenerGranted = listenerGranted;
         ui.batteryOk = batteryOk;
@@ -337,7 +342,7 @@ final class MainUi {
         // First-Run Setup focus step
         ui.activeSetupIdx = (manualSetupStep >= 0 && manualSetupStep < 5 && !flags[manualSetupStep])
                 ? manualSetupStep : firstTodo;
-        ui.needRestricted = in.sdk >= 33 && (!accessOk || (!listenerOk && !listenerGranted));
+        ui.needRestricted = in.sdk >= 33 && ((!accessOk && !ui.accessUnbound) || (!listenerOk && !listenerGranted));
 
         // ---- Home Hero Banner
         int clients = st.clientCount;
@@ -348,12 +353,12 @@ final class MainUi {
             ui.banner(Tone.AMBER, false, Tone.AMBER, Tone.AMBER);
             ui.statusTitle = s.get(UiStrings.Key.BANNER_PAUSED_TITLE);
             ui.statusDetail = s.get(UiStrings.Key.BANNER_PAUSED_DETAIL);
-            ui.statusButton(s.get(UiStrings.Key.ACTION_RESUME), true, new Action(Act.TOGGLE_PAUSE));
+            ui.statusButton(s.get(UiStrings.Key.ACTION_RESUME), true, new Action(Act.RESUME));
         } else if (live && !st.tsOnline) {
             ui.banner(Tone.AMBER, true, Tone.AMBER, Tone.AMBER);
             ui.statusTitle = s.get(UiStrings.Key.BANNER_RECONNECTING_TITLE);
             ui.statusDetail = s.get(UiStrings.Key.BANNER_RECONNECTING_DETAIL);
-            ui.statusButton(s.get(UiStrings.Key.ACTION_PAUSE), false, new Action(Act.TOGGLE_PAUSE));
+            ui.statusButton(s.get(UiStrings.Key.ACTION_PAUSE), false, new Action(Act.PAUSE));
         } else if (live) {
             ui.banner(Tone.GREEN, false, Tone.GREEN, Tone.GREEN);
             ui.statusTitle = s.get(UiStrings.Key.BANNER_LIVE_TITLE, modeLabel);
@@ -361,7 +366,7 @@ final class MainUi {
                     : (clients == 0 ? s.get(UiStrings.Key.BANNER_CLIENTS_NONE)
                             : s.plural(UiStrings.PluralKey.BANNER_CLIENTS_COUNT, clients, clients));
             ui.statusDetail = s.get(UiStrings.Key.BANNER_LIVE_DETAIL, clientSummary);
-            ui.statusButton(s.get(UiStrings.Key.ACTION_PAUSE), false, new Action(Act.TOGGLE_PAUSE));
+            ui.statusButton(s.get(UiStrings.Key.ACTION_PAUSE), false, new Action(Act.PAUSE));
         } else if (needsLogin) {
             ui.banner(Tone.AMBER, false, Tone.AMBER, Tone.AMBER);
             ui.statusTitle = s.get(st.tsKeyExpired
@@ -397,7 +402,7 @@ final class MainUi {
                         certWait("Let's Encrypt", st.certProvisioningSince, in.elapsedNow, s));
             }
             ui.statusButton(s.get(paused ? UiStrings.Key.ACTION_RESUME : UiStrings.Key.ACTION_PAUSE),
-                    paused, new Action(Act.TOGGLE_PAUSE));
+                    paused, new Action(paused ? Act.RESUME : Act.PAUSE));
         } else {
             ui.banner(Tone.PLAIN, true, Tone.DIM, Tone.PLAIN);
             ui.statusTitle = s.get(!st.mcpUrl.isEmpty()
@@ -405,7 +410,7 @@ final class MainUi {
                     : UiStrings.Key.BANNER_CONNECTING_TITLE);
             ui.statusDetail = lastStatus;
             ui.statusButton(s.get(paused ? UiStrings.Key.ACTION_RESUME : UiStrings.Key.ACTION_PAUSE),
-                    paused, new Action(Act.TOGGLE_PAUSE));
+                    paused, new Action(paused ? Act.RESUME : Act.PAUSE));
         }
 
         // Home warning banner when one or more permissions drop, Tailscale key
@@ -413,7 +418,9 @@ final class MainUi {
         List<MissingCheck> missing = new ArrayList<>();
         if (!accessOk) {
             missing.add(new MissingCheck("accessibility",
-                    s.get(UiStrings.Key.SETUP_STEP_ACCESSIBILITY_TITLE),
+                    s.get(ui.accessUnbound
+                            ? UiStrings.Key.ACCESSIBILITY_UNBOUND_TITLE
+                            : UiStrings.Key.SETUP_STEP_ACCESSIBILITY_TITLE),
                     s.get(UiStrings.Key.ACTION_OPEN),
                     new Action(Act.OPEN_ACCESSIBILITY)));
         }

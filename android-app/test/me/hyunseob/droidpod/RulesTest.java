@@ -28,6 +28,7 @@ final class RulesTest {
         bs.tsKeyExpiryAt = 0L;
         bs.tsKeyExpiringSoon = false;
         bs.recentBackgroundKillNotice = "";
+        bs.accessibilityMissed = 0;
     }
 
     /** Applies one event to a state prepared by setup, and hands back what the service is told to do. */
@@ -163,6 +164,25 @@ final class RulesTest {
             bs.authUrl = "https://login.tailscale.com/a/1";
             bs.funnelReady = true;
         }, true, false).key, "a stale sign-in link while live does not count");
+        Check.eq("battery_opt", pick(bs -> bs.accessibilityMissed = 1, true, false).key,
+                "a service missing in one sync can be an update");
+        Check.eq("accessibility_lost", pick(bs -> bs.accessibilityMissed = 2, true, false).key,
+                "one missing in two outranks battery");
+        BridgeState lost = BridgeState.update(bs -> {
+            reset(bs);
+            bs.accessibilityMissed = 2;
+        });
+        Alerts.Alert off = Alerts.pick(lost, true, true, false, NOW, null), unbound = Alerts.pick(lost, true, true, true, NOW, null);
+        Check.eq(off.key, unbound.key, "switched off or only disconnected is one loss and one alert");
+        Check.eq("Accessibility service is off", off.title, "told as switched off");
+        Check.eq("Accessibility disconnected", unbound.title, "or as disconnected");
+        Check.that(unbound.body.contains("off and on again, or restart the phone"), "with the way out of that");
+        Check.eq(null, pick(bs -> bs.accessibilityMissed = 1, true, true), "and no sooner");
+        Check.eq("needs_login:https://login.tailscale.com/a/1", pick(bs -> {
+            bs.authUrl = "https://login.tailscale.com/a/1";
+            bs.accessibilityMissed = 3;
+        }, true, true).key, "sign-in outranks it");
+        Check.eq(null, pick(bs -> bs.accessibilityMissed = 3, false, true), "and before setup is done it is the setup screen's business");
         Check.eq("key_expired", pick(bs -> {
             bs.tsKeyExpired = true;
             bs.authUrl = "https://login.tailscale.com/a/1";
@@ -197,14 +217,19 @@ final class RulesTest {
 
     private static void issues() {
         BridgeState ok = BridgeState.update(bs -> reset(bs));
-        Check.eq("", codes(StatusIssues.collect(ok, true, true, true, true, true, NOW)), "nothing to report when all is well");
+        Check.eq("", codes(StatusIssues.collect(ok, true, true, true, true, true, true, NOW)), "nothing to report when all is well");
         Check.eq("accessibility_disabled,notification_listener_disabled,battery_optimization_active,post_notifications_denied",
-                codes(StatusIssues.collect(ok, false, false, false, false, false, NOW)), "the four checks, in order");
+                codes(StatusIssues.collect(ok, false, false, false, false, false, false, NOW)), "the four checks, in order");
+        Check.eq("accessibility_unbound", codes(StatusIssues.collect(ok, false, true, true, true, true, true, NOW)),
+                "switched on but not connected is its own issue");
+        Check.eq("accessibility_unavailable", codes(StatusIssues.collect(ok, false, null, true, true, true, true, NOW)),
+                "cannot read the setting, so do not claim the owner disabled it");
+        Check.eq("", codes(StatusIssues.collect(ok, true, null, true, true, true, true, NOW)), "a connected one needs no setting");
         Check.eq("notification_listener_unbound",
-                codes(StatusIssues.collect(ok, true, false, true, true, true, NOW)),
+                codes(StatusIssues.collect(ok, true, true, false, true, true, true, NOW)),
                 "granted but not connected is its own issue");
         Check.eq("",
-                codes(StatusIssues.collect(ok, true, true, false, true, true, NOW)),
+                codes(StatusIssues.collect(ok, true, true, true, false, true, true, NOW)),
                 "revoked but still connected works, so nothing to report");
         BridgeState bad = BridgeState.update(bs -> {
             bs.tsKeyExpired = true;
@@ -213,7 +238,7 @@ final class RulesTest {
             bs.recentBackgroundKillNotice = "stopped";
             bs.setupError = "funnel off";
         });
-        List<StatusIssues.Issue> got = StatusIssues.collect(bad, true, true, true, true, true, NOW);
+        List<StatusIssues.Issue> got = StatusIssues.collect(bad, true, true, true, true, true, true, NOW);
         Check.eq("tailscale_key_expired,background_kill_detected,tailscale_setup_incomplete", codes(got),
                 "an expired key is not also reported as expiring");
         Check.eq("stopped", got.get(1).userAction, "the stop notice is passed on as written");
@@ -223,7 +248,7 @@ final class RulesTest {
             bs.tsKeyExpiringSoon = true;
             bs.tsKeyExpiryAt = NOW + 3 * 86400L;
         });
-        got = StatusIssues.collect(soon, true, true, true, true, true, NOW);
+        got = StatusIssues.collect(soon, true, true, true, true, true, true, NOW);
         Check.eq("tailscale_key_expiring_soon", codes(got), "a key about to expire");
         Check.eq("Tailscale node key expires in 3 day(s). Disable key expiry for this device in the Tailscale admin console.",
                 got.get(0).userAction, "with the days left");

@@ -1,13 +1,16 @@
 package main
 
 import (
+	"container/list"
 	"context"
 	"crypto/tls"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,9 +35,27 @@ const (
 	// maxPublicHeader bounds the request line and headers together.
 	maxPublicHeader = 32 << 10
 	// maxPublicConns bounds open connections, so that connections alone
-	// cannot use up the memory of the phone. Each MCP session holds one
-	// long-lived stream; this leaves room for far more than a phone serves.
+	// cannot use up the memory of the phone. When all are taken, the one idle
+	// for longest makes room (see limitedListener). If none is idle, a new
+	// connection is closed after connPatience, before the TLS handshake: the
+	// client sees nothing but an EOF.
 	maxPublicConns = 256
+	// connPatience is how long a new connection waits for a place, the same
+	// as tsnet waits for Accept.
+	connPatience = time.Second
+	// connSettle is how long a connection must have been idle before it may
+	// make room. HTTP/2 reports idle before the end of the last answer is
+	// written out, and on a new connection before its first request is in.
+	connSettle = connPatience / 2
+	// maxEventStreams bounds the event streams (GET /mcp) among them. A
+	// stream has no time limit, and an HTTP/1.1 client spends a connection
+	// on each, so streams that nobody closes would end up taking every place
+	// from the commands.
+	maxEventStreams = 64
+	// maxConnEventStreams bounds them on one HTTP/2 connection, which carries
+	// eight requests at a time (see newPublicServer): with a stream on each,
+	// a client that keeps to one connection could send no command any more.
+	maxConnEventStreams = 4
 )
 
 // newPublicServer is the HTTP server for the public listener. It has no
@@ -43,27 +64,54 @@ const (
 // limits are on the parts a client controls: the headers (here) and the body
 // (readBody).
 func newPublicServer(h http.Handler) *http.Server {
+	// Multiplexing should not multiply the phone's previous upper bound on
+	// concurrent handlers. Do not queue requests behind long-lived streams.
+	active := make(chan struct{}, maxPublicConns)
 	return &http.Server{
-		Handler:           h,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c, ok := r.Context().Value(tlsConnKey{}).(*limitedTLSConn); ok {
+				// The request came in while its connection was being closed to
+				// make room. Its answer could not be sent, so nothing may be done.
+				if c.dropped.Load() {
+					panic(http.ErrAbortHandler)
+				}
+				c.stats.serving.Add(1)
+				defer c.stats.serving.Add(-1)
+				probe := r.URL.Path == "/health" && r.Header.Get(probeHeader) == "1"
+				c.stats.request(c.used.Swap(true), r.ProtoMajor, r.URL.Path == "/mcp", probe)
+			}
+			select {
+			case active <- struct{}{}:
+				defer func() { <-active }()
+			default:
+				http.Error(w, "server busy", http.StatusServiceUnavailable)
+				return
+			}
+			h.ServeHTTP(w, r)
+		}),
+		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: 8},
+		ErrorLog:          log.New(publicErrorLog{}, "", 0),
 		ReadHeaderTimeout: publicHeaderTimeout,
 		IdleTimeout:       publicIdleTimeout,
 		MaxHeaderBytes:    maxPublicHeader,
 		ConnContext:       markTLSConn,
+		// Idle means no request and, with HTTP/2, no open stream.
+		ConnState: func(c net.Conn, state http.ConnState) {
+			if c, ok := c.(interface{ setIdle(bool) }); ok {
+				c.setIdle(state == http.StateIdle)
+			}
+		},
 	}
 }
 
 type tlsConnKey struct{}
 
-// markTLSConn notes in a connection's context that it is TLS. net/http sets
-// r.TLS only when the accepted conn is itself a *tls.Conn, and limitListener
-// wraps it, so without this every request on the public listener would look
-// like plain HTTP.
+// Keep the connection identity across requests (including concurrent HTTP/2
+// streams). Only a TLS listener can supply the marker used by owner cookies.
 func markTLSConn(ctx context.Context, c net.Conn) context.Context {
-	if lc, ok := c.(*limitedConn); ok {
-		c = lc.Conn
-	}
-	if _, ok := c.(*tls.Conn); ok {
-		return context.WithValue(ctx, tlsConnKey{}, true)
+	switch c.(type) {
+	case *tls.Conn, *limitedTLSConn:
+		return context.WithValue(ctx, tlsConnKey{}, c)
 	}
 	return ctx
 }
@@ -71,8 +119,7 @@ func markTLSConn(ctx context.Context, c net.Conn) context.Context {
 // connIsTLS reports whether the request arrived on a TLS connection that
 // markTLSConn saw.
 func connIsTLS(ctx context.Context) bool {
-	v, _ := ctx.Value(tlsConnKey{}).(bool)
-	return v
+	return ctx.Value(tlsConnKey{}) != nil
 }
 
 // errBodyTooLarge and errBodyTimeout are the two ways readBody refuses.
@@ -95,10 +142,11 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, timeout time.
 		}
 		return raw, nil
 	}
-	// The connection is not reused after a body that failed to arrive. The
-	// expired deadline stays, so the server cannot block again on the rest of
-	// that body while it writes the refusal.
-	w.Header().Set("Connection", "close")
+	// Close HTTP/1.x after an incomplete body. HTTP/2 has per-stream deadlines
+	// and a refusal must leave unrelated streams on the connection alone.
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		return nil, errBodyTooLarge
@@ -121,10 +169,11 @@ func bodyErrorStatus(err error) int {
 	return http.StatusBadRequest
 }
 
-// limitListener lets at most n accepted connections be open at once. Further
-// connections wait in the listen queue until one closes.
-func limitListener(ln net.Listener, n int) net.Listener {
-	return &limitedListener{Listener: ln, slots: make(chan struct{}, n), done: make(chan struct{})}
+// limitListener lets at most n accepted connections be open at once. When one
+// more comes in, the connection that has been idle for longest is closed for
+// it; if none is idle, the new one waits for a moment and is closed.
+func limitListener(ln net.Listener, n int) *limitedListener {
+	return &limitedListener{Listener: ln, slots: make(chan struct{}, n), done: make(chan struct{}), idled: make(chan struct{}, 1)}
 }
 
 type limitedListener struct {
@@ -132,20 +181,86 @@ type limitedListener struct {
 	slots     chan struct{}
 	done      chan struct{}
 	closeOnce sync.Once
+	stats     transportStats
+
+	idleMu sync.Mutex
+	idle   list.List     // of *limitedConn, the one idle for longest first
+	idled  chan struct{} // signaled when a connection becomes idle
 }
 
 func (l *limitedListener) Accept() (net.Conn, error) {
-	select {
-	case l.slots <- struct{}{}:
-	case <-l.done:
-		return nil, net.ErrClosed
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if !l.takeSlot() {
+			_ = c.Close()
+			continue // a closed listener ends in the error above
+		}
+		lc := &limitedConn{Conn: c, l: l}
+		if tc, ok := c.(*tls.Conn); ok {
+			at := time.Now()
+			l.stats.accept(at)
+			return &limitedTLSConn{limitedConn: lc, conn: tc, stats: &l.stats, accepted: at}, nil
+		}
+		return lc, nil
 	}
-	c, err := l.Listener.Accept()
-	if err != nil {
-		<-l.slots
-		return nil, err
+}
+
+// takeSlot takes a place for a new connection, if need be from an idle one.
+func (l *limitedListener) takeSlot() bool {
+	patience := time.NewTimer(connPatience)
+	defer patience.Stop()
+	for {
+		select {
+		case l.slots <- struct{}{}:
+			return true
+		default:
+		}
+		dropped, wait := l.dropLongestIdle()
+		if dropped {
+			continue
+		}
+		var settled <-chan time.Time
+		if wait > 0 {
+			settled = time.After(wait)
+		}
+		select {
+		case l.slots <- struct{}{}:
+			return true
+		case <-l.idled:
+		case <-settled:
+		case <-patience.C:
+			return false
+		case <-l.done:
+			return false
+		}
 	}
-	return &limitedConn{Conn: c, release: func() { <-l.slots }}, nil
+}
+
+// dropLongestIdle closes the connection idle for longest. If that one has not
+// settled yet, wait is the time until it has.
+func (l *limitedListener) dropLongestIdle() (dropped bool, wait time.Duration) {
+	l.idleMu.Lock()
+	el := l.idle.Front()
+	if el == nil {
+		l.idleMu.Unlock()
+		return false, 0
+	}
+	if wait := connSettle - time.Since(el.Value.(*limitedConn).idleSince); wait > 0 {
+		l.idleMu.Unlock()
+		return false, wait
+	}
+	c := l.idle.Remove(el).(*limitedConn)
+	c.el = nil
+	c.dropped.Store(true)
+	l.idleMu.Unlock()
+	// A TLS connection may take seconds to close when its peer is gone, and
+	// the new one must not wait for that.
+	c.once.Do(c.release)
+	go c.Close()
+	return true, 0
 }
 
 func (l *limitedListener) Close() error {
@@ -155,11 +270,40 @@ func (l *limitedListener) Close() error {
 
 type limitedConn struct {
 	net.Conn
+	l       *limitedListener
 	once    sync.Once
-	release func()
+	dropped atomic.Bool   // closed to make room; set under l.idleMu
+	el      *list.Element // its place in l.idle; under l.idleMu
+	closed  bool          // under l.idleMu
+
+	idleSince time.Time // under l.idleMu
+}
+
+func (c *limitedConn) release() { <-c.l.slots }
+
+func (c *limitedConn) setIdle(idle bool) {
+	c.l.idleMu.Lock()
+	defer c.l.idleMu.Unlock()
+	if c.el != nil {
+		c.l.idle.Remove(c.el)
+		c.el = nil
+	}
+	if !idle || c.closed || c.dropped.Load() {
+		return
+	}
+	c.idleSince = time.Now()
+	c.el = c.l.idle.PushBack(c)
+	select {
+	case c.l.idled <- struct{}{}:
+	default:
+	}
 }
 
 func (c *limitedConn) Close() error {
+	c.l.idleMu.Lock()
+	c.closed = true
+	c.l.idleMu.Unlock()
+	c.setIdle(false)
 	err := c.Conn.Close()
 	c.once.Do(c.release)
 	return err

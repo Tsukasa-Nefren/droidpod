@@ -31,14 +31,23 @@ mkdir -p "$OUT"
 # Only the sources that import nothing from android.* can be listed here.
 javac -encoding UTF-8 -Xlint:-options -d "$OUT" \
   "$PKG/Alerts.java" \
+  "$PKG/AppWindows.java" \
   "$PKG/BridgeState.java" \
+  "$PKG/Edition.java" \
+  "$PKG/EditorText.java" \
+  "$PKG/FileRules.java" \
+  "$PKG/GuardRows.java" \
   "$PKG/GuardText.java" \
   "$PKG/InputLocks.java" \
+  "$PKG/ListAnswer.java" \
   "$PKG/ListMerge.java" \
+  "$PKG/ListRow.java" \
   "$PKG/LocalLink.java" \
+  "$PKG/LongText.java" \
   "$PKG/MainUi.java" \
   "$PKG/OcrEngine.java" \
   "$PKG/OcrTemplates.java" \
+  "$PKG/VolumePause.java" \
   "$PKG/OperationLog.java" \
   "$PKG/PixelSampler.java" \
   "$PKG/SafeUrls.java" \
@@ -49,7 +58,9 @@ javac -encoding UTF-8 -Xlint:-options -d "$OUT" \
   "$PKG/TsEvents.java" \
   "$PKG/UiStrings.java" \
   "$PKG/UpdateRules.java" \
+  "$PKG/WindowParts.java" \
   "$PKG/WindowSlots.java" \
+  "$PKG/FoldDisplay.java" \
   $(find "$DIR/test" -name "*.java")
 java -ea -Ddroidpod.res.dir="$DIR/res" -cp "$OUT" me.hyunseob.droidpod.Tests
 

@@ -63,17 +63,27 @@ final class ControlScreenHold {
                 && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked();
     }
 
-    synchronized void checkWindow(String packageName) {
-        if (lock == null) return;
+    /** @param clear the caller looks for protected apps itself, as whoever is on the main thread must (see {@link Glance}) */
+    void checkWindow(String packageName, boolean clear) {
         try {
-            if (!lock.isHeld() || !allowed()
-                    || (Prefs.sensitiveGuardEnabled(service) && Prefs.sensitiveApps(service).covers(packageName))
-                    || service.sensitiveOnScreen() != null) {
-                cancel();
+            synchronized (this) {
+                if (lock == null) return;
+                if (!lock.isHeld() || !allowed()
+                        || (Prefs.sensitiveGuardEnabled(service) && Prefs.sensitiveApps(service).covers(packageName))) {
+                    cancel();
+                    return;
+                }
             }
-        } catch (RuntimeException unavailable) {
+            // Not while holding the monitor: a window of DroidPod itself answers on the main thread, and that one
+            // may be waiting here with an event. Each look then lasted until Android gave up, 5 seconds a window.
+            if (!clear && service.sensitiveOnScreen() != null) cancel();
+        } catch (RuntimeException | Ask.AppSlow unavailable) {
             cancel();
         }
+    }
+
+    synchronized boolean isHeld() {
+        return lock != null && lock.isHeld();
     }
 
     synchronized void cancel() {

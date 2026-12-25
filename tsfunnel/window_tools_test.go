@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +22,7 @@ func validArgs(t *testing.T, tool string, args map[string]any) bool {
 
 func TestWindowArgumentValidation(t *testing.T) {
 	okWindows := []any{"left", "right", "top", "bottom", "full", "floating", "com.example.app",
+		"top_left", "top_right", "bottom_left", "bottom_right", map[string]any{"slot": "bottom_right"},
 		float64(7), map[string]any{"id": float64(3)}, map[string]any{"slot": "right"},
 		map[string]any{"package": "com.example.app"}, map[string]any{"id": float64(2), "slot": "left", "package": "a.b"}}
 	for _, w := range okWindows {
@@ -27,7 +30,7 @@ func TestWindowArgumentValidation(t *testing.T) {
 			t.Errorf("window %v should be valid", w)
 		}
 	}
-	badWindows := []any{"", "   ", "middle", "left half", "nodot", float64(-1),
+	badWindows := []any{"", "   ", "middle", "left half", "top_middle", "left_top", "nodot", float64(-1),
 		map[string]any{}, map[string]any{"slot": "middle"}, map[string]any{"id": float64(-2)},
 		map[string]any{"id": "3"}, map[string]any{"unknown": 1}, []any{"left"}, true}
 	for _, w := range badWindows {
@@ -196,12 +199,12 @@ func TestWindowScopedLeasesAllowParallelWindows(t *testing.T) {
 	for _, raw := range locks {
 		lk, _ := raw.(map[string]any)
 		switch lk["scope"] {
-		case "window s:left":
+		case "window left":
 			seenLeft = true
 			if lk["mine"] != false || lk["owner"] != "Alpha" {
 				t.Errorf("left lock entry: %v", lk)
 			}
-		case "window s:right":
+		case "window right":
 			seenRight = true
 			if lk["mine"] != true || lk["owner"] != "Beta" {
 				t.Errorf("right lock entry: %v", lk)
@@ -236,7 +239,7 @@ func TestPhoneLockSessionLock(t *testing.T) {
 		t.Fatalf("acquire: %s", text)
 	}
 	acq := decode(t, text)
-	if acq["locked"] != true || acq["scope"] != "window s:left" || acq["label"] != "farm-A" {
+	if acq["locked"] != true || acq["scope"] != "window left" || acq["label"] != "farm-A" {
 		t.Fatalf("acquire result = %v", acq)
 	}
 
@@ -262,7 +265,7 @@ func TestPhoneLockSessionLock(t *testing.T) {
 	// B's status lists the lock, not as mine.
 	stText, _ := callTool(t, app, ctxB, "phone_lock", map[string]any{"action": "status", "window": "left"})
 	st := decode(t, stText)
-	if st["scope"] != "window s:left" || st["held"] != nil {
+	if st["scope"] != "window left" || st["held"] != nil {
 		t.Errorf("B lock status = %v", st)
 	}
 	stA, _ := callTool(t, app, ctxA, "phone_lock", map[string]any{"action": "status", "window": "left"})
@@ -279,6 +282,9 @@ func TestPhoneLockSessionLock(t *testing.T) {
 	}
 	if text, _ := callTool(t, app, ctxA, "phone_release", map[string]any{}); decode(t, text)["released"] != true {
 		t.Fatalf("phone_release = %s", text)
+	}
+	if text, isErr := callTool(t, app, ctxB, "phone_open_app", map[string]any{"app": "Notes"}); isErr {
+		t.Fatalf("B opens an app after release: %s", text)
 	}
 	if text, isErr := callTool(t, app, ctxB, "phone_click", map[string]any{"window": "left", "x": 1, "y": 1}); isErr {
 		t.Fatalf("B click left after release: %s", text)
@@ -310,6 +316,20 @@ func TestPhoneLockSessionLock(t *testing.T) {
 	}
 }
 
+// A dark screen has no colour to wait for: waitPixel says so at once.
+func TestWaitPixelStopsOnADarkScreen(t *testing.T) {
+	app, b := newScriptApp(t, func(req bridgeRequest) any {
+		if req.Action == "get_pixels" {
+			return map[string]any{"error_code": "screen_off", "error": "The screen is off."}
+		}
+		return nil
+	})
+	out := runTestScript(t, app, fullCaller, `return waitPixel(10, 20, "#FF0000", {interval_ms: 50, timeout_ms: 2000});`, nil)
+	if h, _ := out["hint"].(string); out["error_code"] != "screen_off" || !strings.Contains(h, "wake") || b.count("get_pixels") != 1 {
+		t.Errorf("waitPixel with the screen off = %v after %d looks", out, b.count("get_pixels"))
+	}
+}
+
 func TestScriptPixelHelpers(t *testing.T) {
 	var mu sync.Mutex
 	calls := map[int]int{}
@@ -332,7 +352,7 @@ func TestScriptPixelHelpers(t *testing.T) {
 				hex = "#FF0000"
 			}
 			return map[string]any{"mode": "points", "colors": []any{
-				map[string]any{"x": x, "y": 20, "window_x": x, "window_y": 20, "hex": hex, "r": r, "g": g, "b": bl, "a": 255},
+				map[string]any{"x": x, "y": 20, "hex": hex, "r": r, "g": g, "b": bl, "a": 255},
 			}}
 		}
 		if req.Action == "find" {
@@ -355,13 +375,13 @@ func TestScriptPixelHelpers(t *testing.T) {
 		var wg = waitGone("Gone", {window: "left", timeout_ms: 100});
 		var tmo = false;
 		try { waitPixel(11, 20, "#00FF00", {interval_ms: 50, timeout_ms: 100, window: "left"}); } catch (e) { tmo = e.code === "wait_timeout"; }
-		return {p1: p1.hex, wx: p1.window_x, mp: mp, wp: wp.matched, gone: wp.present, ex1: ex1, ex2: ex2, wg: wg, tmo: tmo};
+		return {p1: p1.hex, px: p1.x, mp: mp, wp: wp.matched, gone: wp.present, ex1: ex1, ex2: ex2, wg: wg, tmo: tmo};
 	`, nil)
 	if out["ok"] != true {
 		t.Fatalf("script = %v", out)
 	}
 	res := out["result"].(map[string]any)
-	if res["p1"] != "#000000" || res["wx"] != float64(10) || res["mp"] != true || res["wp"] != true || res["gone"] != true ||
+	if res["p1"] != "#000000" || res["px"] != float64(10) || res["mp"] != true || res["wp"] != true || res["gone"] != true ||
 		res["ex1"] != true || res["ex2"] != false || res["wg"] != true || res["tmo"] != true {
 		t.Fatalf("result = %v", res)
 	}
@@ -382,83 +402,166 @@ func TestScriptPixelHelpers(t *testing.T) {
 	}
 }
 
+// dismissAd presses what closes the advert: not a button of the page that the advert lies on, and it calls the advert
+// gone only when what it pressed is gone.
+// foundOnPhone answers a find as Selector.java does: a text or desc also finds what only contains it, unless
+// something is called exactly that.
+func foundOnPhone(p map[string]any, nodes []any) []any {
+	exact, part := []any{}, []any{}
+	for _, x := range nodes {
+		n := x.(map[string]any)
+		text, _ := n["text"].(string)
+		desc, _ := n["desc"].(string)
+		shown := []string{desc}
+		if p["text"] != nil {
+			shown = append(shown, text)
+		}
+		word, _ := p["text"].(string)
+		if word == "" {
+			word, _ = p["desc"].(string)
+		}
+		word = strings.ToLower(word)
+		rx, _ := p["text_regex"].(string)
+		id, _ := p["res_id"].(string)
+		is, has := id != "" && id == n["res_id"], false
+		for _, s := range shown {
+			s = strings.ToLower(strings.TrimSpace(s))
+			is = is || word != "" && s == word
+			has = has || word != "" && strings.Contains(s, word)
+		}
+		if rx != "" {
+			re := regexp.MustCompile(rx)
+			is = re.MatchString(text) || re.MatchString(desc)
+		}
+		if is {
+			exact = append(exact, x)
+		} else if has {
+			part = append(part, x)
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	return part
+}
+
 func TestScriptDismissAdNodeAndCorner(t *testing.T) {
-	// Node path: the third candidate (desc "Close") succeeds.
-	app, b := newScriptApp(t, func(req bridgeRequest) any {
-		if req.Action == "click" {
-			if req.Params["desc"] == "Close" {
+	node := func(id int, name string, bounds ...any) map[string]any {
+		return map[string]any{"node_id": id, "class": "Button", "text": "", "desc": name, "res_id": "", "clickable": true, "bounds": bounds}
+	}
+	form, advert, cross := node(11, "Close", 10, 20, 150, 60), node(12, "Buy now", 0, 40, 320, 470), node(13, "Close", 290, 5, 320, 35)
+	hidden := map[string]any{"node_id": 14, "class": "Button", "desc": "Close", "clickable": true, "bounds": []any{}, "offscreen": true}
+	for _, c := range []struct {
+		name         string
+		before, then []any // the nodes of the window, and those after a click
+		opts         string
+		clicked      []any // the node_id, or the place
+		want         map[string]any
+	}{
+		{"the cross comes last", []any{form, advert, cross, hidden}, []any{form}, "", []any{13.0},
+			map[string]any{"dismissed": true, "method": "node", "attempts": 1.0}},
+		{"the cross stays", []any{form, advert, cross}, []any{form, advert, cross}, "", []any{13.0},
+			map[string]any{"dismissed": false, "method": "node", "attempts": 1.0}},
+		{"only the form can be closed by name", []any{form, advert}, []any{form, advert}, "", []any{302.0, 23.0},
+			map[string]any{"dismissed": false, "method": "corner", "attempts": 7.0, "x": 302.0, "y": 23.0}},
+		{"the corner changed something", []any{advert}, []any{form}, "", []any{302.0, 23.0},
+			map[string]any{"dismissed": nil, "method": "corner", "attempts": 7.0, "x": 302.0, "y": 23.0}},
+		{"no corner", []any{form, advert}, nil, ", allow_corner: false", nil,
+			map[string]any{"dismissed": false, "method": nil, "attempts": 6.0}},
+	} {
+		now := c.before
+		app, b := newScriptApp(t, func(req bridgeRequest) any {
+			switch req.Action {
+			case "find":
+				found := foundOnPhone(req.Params, now)
+				return map[string]any{"count": len(found), "matches": found}
+			case "get_tree":
+				return map[string]any{"format": "json", "package": "com.example", "node_count": len(now), "nodes": now,
+					"window": map[string]any{"id": 2, "slot": "right", "package": "com.example", "bounds": []any{160, 5, 320, 475}}}
+			case "click":
+				now = c.then
 				return map[string]any{"outcome": outcomeSent, "method": "accessibility_action"}
 			}
-			return map[string]any{"outcome": outcomeNotSent, "error_code": "no_match", "error": "no node matched"}
+			return nil
+		})
+		out := runTestScript(t, app, fullCaller, `return dismissAd({window: "right"`+c.opts+`});`, nil)
+		res, _ := out["result"].(map[string]any)
+		if match, _ := res["match"].(map[string]any); (match["node_id"] == 13.0) != (c.want["method"] == "node") {
+			t.Errorf("%s: match = %v", c.name, match)
 		}
-		return nil
-	})
-	out := runTestScript(t, app, fullCaller, `return dismissAd({window: "left"});`, nil)
-	if out["ok"] != true || out["outcome"] != outcomeSent {
-		t.Fatalf("script = %v", out)
-	}
-	res := out["result"].(map[string]any)
-	if res["dismissed"] != true || res["method"] != "node" || res["attempts"] != float64(2) {
-		t.Fatalf("result = %v", res)
-	}
-	for i, a := range b.list() {
-		if a == "click" && b.params[i]["window"] != "left" {
-			t.Errorf("click without window: %v", b.params[i])
+		delete(res, "match")
+		if out["ok"] != true || !reflect.DeepEqual(res, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, out, c.want)
 		}
-		if a == "click" && b.params[i]["settle"] != "fast" {
-			t.Errorf("click settle = %v", b.params[i]["settle"])
+		var clicked []any
+		for i, a := range b.list() {
+			p := b.params[i]
+			if p["window"] != "right" {
+				t.Errorf("%s: %s in window %v", c.name, a, p["window"])
+			}
+			if a != "click" {
+				continue
+			}
+			for _, k := range []string{"node_id", "x", "y"} {
+				if p[k] != nil {
+					clicked = append(clicked, p[k])
+				}
+			}
+			if p["settle"] != "fast" {
+				t.Errorf("%s: settle = %v", c.name, p["settle"])
+			}
+		}
+		if !reflect.DeepEqual(clicked, c.clicked) {
+			t.Errorf("%s: clicked %v, want %v", c.name, clicked, c.clicked)
+		}
+		// On an ordinary dialog "Done" confirms, so it is no close button.
+		for _, p := range b.params {
+			if rx, _ := p["text_regex"].(string); strings.Contains(rx, "done") {
+				t.Errorf("close words = %s", rx)
+			}
 		}
 	}
+}
 
-	// Corner path: all selectors miss, read gives the window bounds, corner tap succeeds.
-	app2, b2 := newScriptApp(t, func(req bridgeRequest) any {
-		if req.Action == "click" {
-			if _, hasText := req.Params["text"]; hasText {
-				return map[string]any{"outcome": outcomeNotSent, "error_code": "no_match", "error": "no node matched"}
-			}
-			if _, hasDesc := req.Params["desc"]; hasDesc {
-				return map[string]any{"outcome": outcomeNotSent, "error_code": "no_match", "error": "no node matched"}
-			}
-			if _, hasRegex := req.Params["text_regex"]; hasRegex {
-				return map[string]any{"outcome": outcomeNotSent, "error_code": "no_match", "error": "no node matched"}
-			}
-			if _, hasID := req.Params["res_id"]; hasID {
-				return map[string]any{"outcome": outcomeNotSent, "error_code": "no_match", "error": "no node matched"}
-			}
-			return map[string]any{"outcome": outcomeSent, "method": "gesture_xy"}
-		}
-		if req.Action == "get_tree" {
-			return map[string]any{"format": "json", "package": "com.example", "node_count": 0, "nodes": []any{},
-				"window": map[string]any{"id": 2, "slot": "left", "package": "com.example", "bounds": []any{0, 0, 160, 470}}}
-		}
-		return nil
-	})
-	out2 := runTestScript(t, app2, fullCaller, `return dismissAd({window: "left"});`, nil)
-	res2 := out2["result"].(map[string]any)
-	if out2["ok"] != true || res2["dismissed"] != true || res2["method"] != "corner" {
-		t.Fatalf("corner result = %v (out=%v)", res2, out2)
+// A control that only has a close word in its name is no advert's button, such as the close button of a browser tab.
+func TestScriptDismissAdWantsTheWholeName(t *testing.T) {
+	named := func(id int, text, desc, res string) map[string]any {
+		return map[string]any{"node_id": id, "class": "Button", "text": text, "desc": desc, "res_id": res, "clickable": true, "bounds": []any{100, id * 40, 220, id*40 + 30}}
 	}
-	foundCorner := false
-	for i, a := range b2.list() {
-		if a == "get_tree" && b2.params[i]["window"] != "left" {
-			t.Errorf("read window = %v", b2.params[i])
-		}
-		if a == "click" {
-			if x, ok := b2.params[i]["x"]; ok && x == float64(142) && b2.params[i]["y"] == float64(18) &&
-				b2.params[i]["window"] == "left" {
-				foundCorner = true
+	for _, c := range []struct {
+		name  string
+		nodes []any
+		want  []any
+	}{
+		{"browser tabs", []any{named(1, "", "Close Inbox tab", ""), named(2, "", "Close Bank tab", "")}, nil},
+		{"one browser tab", []any{named(1, "", "Close Inbox tab", "")}, nil},
+		{"Korean settings", []any{named(1, "탭 닫기 설정", "", ""), named(2, "나중에 볼 동영상", "", "")}, nil},
+		{"a link of the page", []any{named(1, "Skip to content", "", ""), named(2, "Close account", "", "")}, nil},
+		{"a cross beside tabs", []any{named(1, "", "Close Inbox tab", ""), named(2, "", "CLOSE", ""), named(3, "", "Close Bank tab", "")}, []any{2.0}},
+		{"named as an advert's", []any{named(1, "", "Close this ad", "")}, []any{1.0}},
+		{"an advert library's", []any{named(1, "", "Interstitial close button", "")}, []any{1.0}},
+		{"with a blank", []any{named(1, "Skip Ad ", "", "")}, []any{1.0}},
+		{"Korean advert", []any{named(1, "", "광고 닫기", "")}, []any{1.0}},
+		{"by its id", []any{named(1, "", "", "ad_close")}, []any{1.0}},
+	} {
+		var clicked []any
+		app, _ := newScriptApp(t, func(req bridgeRequest) any {
+			switch req.Action {
+			case "find":
+				found := foundOnPhone(req.Params, c.nodes)
+				return map[string]any{"count": len(found), "matches": found}
+			case "get_tree":
+				return map[string]any{"format": "json", "package": "com.example", "node_count": len(c.nodes), "nodes": c.nodes}
+			case "click":
+				clicked = append(clicked, req.Params["node_id"])
+				return map[string]any{"outcome": outcomeSent}
 			}
+			return nil
+		})
+		out := runTestScript(t, app, fullCaller, `return dismissAd({allow_corner: false, max_rounds: 1});`, nil)
+		if out["ok"] != true || !reflect.DeepEqual(clicked, c.want) {
+			t.Errorf("%s: clicked %v, want %v: %v", c.name, clicked, c.want, out)
 		}
-	}
-	if !foundCorner {
-		t.Errorf("corner click at window (142,18) not found; actions=%v params=%v", b2.list(), b2.params)
-	}
-
-	// allow_corner:false gives up after the selectors.
-	out3 := runTestScript(t, app2, fullCaller, `return dismissAd({window: "left", allow_corner: false, max_rounds: 1});`, nil)
-	res3 := out3["result"].(map[string]any)
-	if out3["ok"] != true || res3["dismissed"] != false || res3["method"] != nil {
-		t.Fatalf("no-corner result = %v", res3)
 	}
 }
 
@@ -501,5 +604,117 @@ func TestScriptWindowOptionFlowsIntoSteps(t *testing.T) {
 	}
 	if list[n-1] != "get_pixels" || params[n-1]["window"] != "left" {
 		t.Errorf("pixels window inherits: %v %v", list[n-1], params[n-1])
+	}
+}
+
+// Two agents type, press keys and read lists side by side: each call needs its own window only.
+func TestTypingAndListsNeedOnlyTheirWindow(t *testing.T) {
+	var mu sync.Mutex
+	windows := map[string]any{}
+	app, _ := newLeasedBridgeApp(t, func(req bridgeRequest) any {
+		mu.Lock()
+		windows[req.Action] = req.Params["window"]
+		mu.Unlock()
+		return map[string]any{"outcome": "sent", "items": []any{}}
+	})
+	ctxA := withCaller(context.Background(), rpcCaller{ClientID: "client_a", ClientName: "Alpha", Scope: scopeFull})
+	ctxB := withCaller(context.Background(), rpcCaller{ClientID: "client_b", ClientName: "Beta", Scope: scopeFull})
+	if text, isErr := callTool(t, app, ctxB, "phone_click", map[string]any{"window": "right", "x": 1, "y": 1}); isErr {
+		t.Fatalf("B click right: %s", text)
+	}
+	for tool, args := range map[string]map[string]any{
+		"phone_type":      {"text": "hi", "window": "left"},
+		"phone_key":       {"key": "backspace", "window": "left"},
+		"phone_read_list": {"window": "left"},
+	} {
+		if text, isErr := callTool(t, app, ctxA, tool, args); isErr {
+			t.Errorf("%s in A's half beside B's: %s", tool, text)
+		}
+		args["window"] = "right"
+		if text, isErr := callTool(t, app, ctxA, tool, args); !isErr || decode(t, text)["error_code"] != "busy" {
+			t.Errorf("%s in B's half should be busy: %s", tool, text)
+		}
+		delete(args, "window")
+		if text, isErr := callTool(t, app, ctxA, tool, args); !isErr || decode(t, text)["error_code"] != "busy" {
+			t.Errorf("%s without a window should be busy: %s", tool, text)
+		}
+	}
+	if windows["type"] != "left" || windows["key"] != "left" || windows["read_list"] != "left" {
+		t.Errorf("the phone was sent the windows %v", windows)
+	}
+	// dpad_center clicks what has the focus on the whole screen.
+	if text, isErr := callTool(t, app, ctxA, "phone_key", map[string]any{"key": "dpad_center", "window": "left"}); !isErr || decode(t, text)["error_code"] != "invalid_args" {
+		t.Errorf("dpad_center in a window: %s", text)
+	}
+}
+
+func TestScriptWindowReachesTypeKeyAndReadList(t *testing.T) {
+	app, b := newScriptApp(t, nil)
+	text, isErr := callTool(t, app, withCaller(context.Background(), fullCaller), "phone_script", map[string]any{
+		"window": "left", "timeout_ms": 5000, "code": `type("hi"); readList(); type("ho", {window: "right"}); key("enter"); key("tab", {window: "right"}); key("dpad_center"); key("dpad_up");`})
+	if isErr {
+		t.Fatalf("script: %s", text)
+	}
+	want := []struct {
+		action string
+		window any
+	}{{"type", "left"}, {"read_list", "left"}, {"type", "right"}, {"key", "left"}, {"key", "right"}, {"key", nil}, {"key", nil}}
+	if n := len(b.list()); n < len(want) {
+		t.Fatalf("%d steps, want %d", n, len(want))
+	}
+	for i, a := range b.list() {
+		if i < len(want) && (a != want[i].action || b.params[i]["window"] != want[i].window) {
+			t.Errorf("step %d = %s in window %v, want %v", i, a, b.params[i]["window"], want[i])
+		}
+	}
+}
+
+// Beside another client a key stays in the script's window, and only the d-pad leaves it. The guide says the same.
+func TestScriptKeysBesideAnotherClient(t *testing.T) {
+	app, _, _ := newSplitApp(t, nil)
+	mustCall(t, app, ctxBeta, "phone_lock", map[string]any{"action": "acquire", "window": "right"})
+	for code, busy := range map[string]bool{`key("enter")`: false, `key("backspace", {window: "left"})`: false, `key("dpad_up", {window: "left"})`: false, `key("dpad_up")`: true} {
+		text, _ := callTool(t, app, ctxAlpha, "phone_script", map[string]any{"window": "left", "timeout_ms": 5000, "code": code})
+		if got := decode(t, text)["error_code"] == "busy"; got != busy {
+			t.Errorf("%s: busy = %v, want %v: %s", code, got, busy, text)
+		}
+	}
+
+	actions := map[string]string{"key": "key", "globalAction": "global_action", "openApp": "open_app", "openUrl": "open_url"}
+	m := regexp.MustCompile("(?m)^- Every step that works in one window accepts .*?; (`.*?) do not").FindStringSubmatch(guideResourceText)
+	if m == nil {
+		t.Fatal("the guide no longer names the steps without window")
+	}
+	for _, name := range regexp.MustCompile("`(\\w+)`").FindAllStringSubmatch(m[1], -1) {
+		if action, ok := actions[name[1]]; !ok || takesWindow(action) {
+			t.Errorf("the guide says %s takes no window", name[1])
+		}
+	}
+	if strings.Contains(guideResourceText, "(a key, opening an app") {
+		t.Error("the guide says every key leaves the script's window")
+	}
+}
+
+// The advice for an unknown argument fits the argument.
+func TestUnknownArgumentAdvice(t *testing.T) {
+	for _, c := range []struct {
+		tool, key, want, not string
+	}{
+		{"phone_type", "hint", "inside target", "window"},
+		{"phone_type", "colour", "Unknown argument for phone_type: colour.", "target"},
+		{"phone_open_app", "window", "takes no window", "target"},
+		{"phone_scroll", "within", "Name the list with node_id, or leave it out to scroll the largest one.", "target"},
+	} {
+		args := map[string]any{"text": "A", c.key: "left"}
+		if c.tool == "phone_open_app" {
+			args = map[string]any{"app": "Maps", c.key: "left"}
+		}
+		if c.tool == "phone_scroll" {
+			args = map[string]any{"direction": "down", c.key: "#list"}
+		}
+		pe := validateToolArgs(c.tool, args)
+		if pe == nil || !strings.Contains(pe.Msg, c.want) || strings.Contains(pe.Msg, c.not) {
+			t.Errorf("%s with %s: %v", c.tool, c.key, pe)
+		}
 	}
 }

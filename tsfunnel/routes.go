@@ -240,7 +240,7 @@ func (a *App) handleMCP(w http.ResponseWriter, r *http.Request) bool {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		a.serveMCPStream(w, r)
+		a.serveMCPStream(w, r, caller)
 		return true
 	case http.MethodPost:
 		a.serveMCPPost(w, r, caller)
@@ -251,11 +251,30 @@ func (a *App) handleMCP(w http.ResponseWriter, r *http.Request) bool {
 
 // serveMCPStream keeps the event stream open until the client goes away.
 // DroidPod has nothing to push on it; the pings keep proxies from closing it.
-func (a *App) serveMCPStream(w http.ResponseWriter, r *http.Request) {
+// With maxEventStreams open, or maxConnEventStreams on this connection, it
+// answers what MCP has for a server without a stream: 405. The client loses
+// nothing, and goes on with its commands.
+func (a *App) serveMCPStream(w http.ResponseWriter, r *http.Request, caller rpcCaller) {
 	setCORS(w)
+	defer a.eventStreams.Add(-1)
+	full := a.eventStreams.Add(1) > maxEventStreams
+	if c, ok := r.Context().Value(tlsConnKey{}).(*limitedTLSConn); ok {
+		defer c.eventStreams.Add(-1)
+		full = c.eventStreams.Add(1) > maxConnEventStreams || full
+	}
+	if full {
+		w.Header().Set("Allow", "POST, DELETE")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{
+			"error":   "event_stream_limit",
+			"message": "Too many event streams are open. Go on without one: DroidPod sends nothing on it.",
+		})
+		return
+	}
+	if a.lease != nil {
+		defer a.lease.streamOpened(caller)()
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
 	flusher, _ := w.(http.Flusher)
 	_, _ = w.Write([]byte(": connected\n\n"))
 	if flusher != nil {
@@ -274,6 +293,20 @@ func (a *App) serveMCPStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// Keep the decimal spelling until integer validation. A float64 can
+// round a fractional node_id or timeout into a valid integer.
+func decodeMCP(raw []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw[dec.InputOffset():])) != 0 {
+		return errors.New("unexpected data after JSON-RPC message")
+	}
+	return nil
 }
 
 // serveMCPPost answers one JSON-RPC message or a batch of them.
@@ -298,7 +331,7 @@ func (a *App) serveMCPPost(w http.ResponseWriter, r *http.Request, caller rpcCal
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 && trimmed[0] == '[' {
 		var batch []map[string]any
-		if err := json.Unmarshal(trimmed, &batch); err != nil {
+		if err := decodeMCP(trimmed, &batch); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": err.Error()}})
 			return
 		}
@@ -307,18 +340,27 @@ func (a *App) serveMCPPost(w http.ResponseWriter, r *http.Request, caller rpcCal
 			return
 		}
 		var resps []map[string]any
-		for _, item := range batch {
+		var tools []string // the tool each answer is of
+		var texts []json.RawMessage
+		_ = json.Unmarshal(trimmed, &texts) // the same items: decoded above
+		for i, item := range batch {
+			params, _ := item["params"].(map[string]any)
+			tool, _ := params["name"].(string)
 			// The token is checked again before every item: one checked
 			// before the loop would let a long batch outlive Revoke.
 			if ctx.Err() != nil || a.callerRevoked(caller) {
 				if !isNotification(item) {
-					resps = append(resps, revokedRPCError(item["id"]))
+					resps, tools = append(resps, revokedRPCError(item["id"])), append(tools, tool)
 				}
 				continue
 			}
-			if resp := a.handleRPC(ctx, item); resp != nil {
-				resps = append(resps, resp)
+			if resp := a.handleRPC(withRawMessage(ctx, texts[i]), item); resp != nil {
+				resps, tools = append(resps, resp), append(tools, tool)
 			}
+		}
+		// The first ones may have been answered before a pause.
+		for i := range resps {
+			resps[i] = a.unlessPaused(tools[i], resps[i])
 		}
 		if len(resps) == 0 {
 			setCORS(w)
@@ -329,11 +371,14 @@ func (a *App) serveMCPPost(w http.ResponseWriter, r *http.Request, caller rpcCal
 		return
 	}
 	var single map[string]any
-	if err := json.Unmarshal(trimmed, &single); err != nil {
+	if err := decodeMCP(trimmed, &single); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": err.Error()}})
 		return
 	}
-	resp := a.handleRPC(ctx, single)
+	resp := a.handleRPC(withRawMessage(ctx, trimmed), single)
+	if single["method"] == "initialize" && resp["result"] != nil {
+		w.Header().Set(sessionHeader, newSessionID(a.now()))
+	}
 	if resp == nil {
 		setCORS(w)
 		w.WriteHeader(http.StatusAccepted)

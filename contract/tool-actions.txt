@@ -5,6 +5,8 @@
 #         read-only scope cannot call one.
 # screen: none, read or control. Anything but none takes the screen lease in
 #         tsfunnel and shows the control indicator on the phone.
+#         phone_notification_action says none and still takes the control lease
+#         when the notification or its button opens an app.
 # action: "-" for a tool that runs in tsfunnel instead of being one phone
 #         action (the script tools). Such a tool is listed for read-only
 #         tokens and checks the scope of each step it runs; its screen
@@ -18,6 +20,7 @@ phone_list_apps | list_apps | no | none
 phone_notifications | get_notifications | no | none
 phone_click | click | yes | control
 phone_clipboard | clipboard | yes | control
+phone_files | files | yes | none
 phone_type | type | yes | control
 phone_scroll | scroll | yes | control
 phone_drag | drag | yes | control
@@ -26,8 +29,10 @@ phone_key | key | yes | control
 phone_global_action | global_action | yes | control
 phone_open_app | open_app | yes | control
 phone_open_url | open_url | yes | control
+phone_share | share | yes | control
 phone_release | release | no | none
 phone_reply_notification | reply_notification | yes | none
+phone_notification_action | notification_action | yes | none
 phone_read_list | read_list | yes | control
 phone_get_pixels | get_pixels | no | read
 phone_ocr | ocr | no | read

@@ -1,0 +1,32 @@
+== sliders, progress bars, switches and a rejected field
+  {"format":"compact","package":"com.example.chat","screen_on":true,"is_locked":false,"ime_visible":false,"windows":[{"id":1,"type":"app","package":"com.example.chat","title":"Chat","bounds":[0,0,320,470],"slot":"full","active":true}],"truncated":false,"node_count":14}
+    [1001] SeekBar desc="Speed" state="25%" value=50/0..200 [0,0,320,20]
+    [1002] ProgressBar value=0.37/0..1 [0,20,320,40]
+    [1003] ProgressBar desc="Loading" state="In progress" [0,40,320,60]
+    [1004] SeekBar desc="Balance" value=-2.5/-10..10 [0,60,320,80]
+    [1005] EditText "bad" error="Not a valid address" edit [0,80,320,100]
+    [1006] Button desc="Airplane mode, Off" click [0,100,320,120]
+    [1007] Button desc="Connection" state="On" click [0,120,320,140]
+    [1008] Switch "Wi-Fi" click checked [0,140,320,160]
+    [1009] Switch "Charging" state="Turbo is charging" click checked [0,160,320,180]
+    [1010] TextView "Chats" selected [0,180,320,200]
+    [1011] LinearLayout "Update.apk | 12 MB | Download" click [0,200,320,240]
+    [1012] ProgressBar desc="Download" value=37/0..100 [100,220,320,240]
+    [1013] EditText edit password(filled) [0,240,320,260]
+    [1014] TextView "Long" state="012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789…" error="a\nb" [0,260,320,280]
+== the same as JSON
+  {"format":"json","package":"com.example.chat","screen_on":true,"is_locked":false,"ime_visible":false,"windows":[{"id":1,"type":"app","package":"com.example.chat","title":"Chat","bounds":[0,0,320,470],"slot":"full","active":true}],"truncated":false,"node_count":14}
+    {"node_id":2001,"class":"SeekBar","desc":"Speed","state":"25%","value":50,"value_min":0,"value_max":200,"enabled":true,"bounds":[0,0,320,20]}
+    {"node_id":2002,"class":"ProgressBar","value":0.37,"value_min":0,"value_max":1,"enabled":true,"bounds":[0,20,320,40]}
+    {"node_id":2003,"class":"ProgressBar","desc":"Loading","state":"In progress","enabled":true,"bounds":[0,40,320,60]}
+    {"node_id":2004,"class":"SeekBar","desc":"Balance","value":-2.5,"value_min":-10,"value_max":10,"enabled":true,"bounds":[0,60,320,80]}
+    {"node_id":2005,"class":"EditText","text":"bad","error":"Not a valid address","editable":true,"enabled":true,"bounds":[0,80,320,100]}
+    {"node_id":2006,"class":"Button","desc":"Airplane mode, Off","clickable":true,"enabled":true,"bounds":[0,100,320,120]}
+    {"node_id":2007,"class":"Button","desc":"Connection","state":"On","clickable":true,"enabled":true,"bounds":[0,120,320,140]}
+    {"node_id":2008,"class":"Switch","text":"Wi-Fi","clickable":true,"checked":true,"enabled":true,"bounds":[0,140,320,160]}
+    {"node_id":2009,"class":"Switch","text":"Charging","state":"Turbo is charging","clickable":true,"checked":true,"enabled":true,"bounds":[0,160,320,180]}
+    {"node_id":2010,"class":"TextView","text":"Chats","selected":true,"enabled":true,"bounds":[0,180,320,200]}
+    {"node_id":2011,"class":"LinearLayout","text":"Update.apk | 12 MB | Download","clickable":true,"enabled":true,"bounds":[0,200,320,240]}
+    {"node_id":2012,"class":"ProgressBar","desc":"Download","value":37,"value_min":0,"value_max":100,"enabled":true,"bounds":[100,220,320,240]}
+    {"node_id":2013,"class":"EditText","editable":true,"enabled":true,"password":true,"bounds":[0,240,320,260]}
+    {"node_id":2014,"class":"TextView","text":"Long","state":"012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789…","error":"a\nb","enabled":true,"bounds":[0,260,320,280]}

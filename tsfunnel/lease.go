@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +26,10 @@ const (
 	sessionLockMaxTTL     = 600 * time.Second
 
 	maxOwnerNameRunes = 64
+
+	// stepRetryMs is what a client is told to wait when only one step of
+	// another client's script is in its way.
+	stepRetryMs = 1000
 )
 
 type screenUse int
@@ -48,6 +52,11 @@ type rpcCaller struct {
 	// empty for callers that did not come through authenticateBearer.
 	TokenHash string
 	AuthGen   uint64
+	// Session is the MCP session the request belongs to, or "" when its client
+	// names none of ours (see session.go).
+	Session string
+	// layouts is set for the calls of a script, which has its own memory.
+	layouts *layoutMemory
 }
 
 func (c rpcCaller) displayName() string {
@@ -82,6 +91,20 @@ type leaseConflict struct {
 	// Lock marks a conflict with a session lock (phone_lock) rather than a
 	// screen lease held by a running or recent tool call.
 	Lock bool
+	// Own marks the caller's own lock, in the way of another one it wants.
+	Own bool
+	// SameLogin marks another agent of the caller's own client: a session of its own.
+	SameLogin bool
+	// Follows marks a lock of a session that made no call since the caller's
+	// began. It can be the caller's own, from before its connection was made anew.
+	Follows bool
+	// Scope is the scope that is held.
+	Scope string
+	// Whole marks a caller that wanted the whole screen, not one window.
+	Whole bool
+	// ask lists the scopes held by others that only the phone can tell from
+	// the wanted one. The conflict stands if it cannot (see settleScope).
+	ask []string
 }
 
 type leaseSnapshot struct {
@@ -113,15 +136,22 @@ func (s *leaseSnapshot) toMap() map[string]any {
 }
 
 // leaseScope is one independent screen lease: the whole screen ("") or one
-// window of a split screen ("w:..."). A global scope conflicts with every
-// window scope; two window scopes conflict only when they name the same one.
+// window of a split screen ("window ..."). A global scope conflicts with every
+// window scope; two window scopes conflict when they mean the same window.
 type leaseScope struct {
-	key        string
-	ownerID    string
-	ownerName  string
-	inFlight   int
+	key       string
+	ownerID   string
+	session   string // of the owner's last call here
+	ownerName string
+	inFlight  int
+	// steps counts the calls in flight that are script steps outside the
+	// script's own window: they hold the scope only while they run.
+	steps      int
 	activeTool string
 	expiresAt  time.Time
+	// controls counts the calls in flight that drive the screen; hasControl
+	// says that one did, and held the scope afterwards.
+	controls   int
 	hasControl bool
 	acquired   uint64
 }
@@ -131,6 +161,7 @@ type leaseScope struct {
 type sessionLock struct {
 	key        string
 	ownerID    string
+	session    string
 	ownerName  string
 	label      string
 	inFlight   int
@@ -142,10 +173,6 @@ func (s *leaseScope) idle(now time.Time) bool {
 	return s.inFlight == 0 && !now.Before(s.expiresAt)
 }
 
-func scopeConflicts(a, b string) bool {
-	return a == b || a == "" || b == ""
-}
-
 func remainingMs(t time.Time, now time.Time) int64 {
 	rem := t.Sub(now)
 	ms := int64((rem + time.Millisecond - 1) / time.Millisecond)
@@ -155,71 +182,39 @@ func remainingMs(t time.Time, now time.Time) int64 {
 	return ms
 }
 
-// windowKey turns a tool's window argument into a stable scope key. The
-// Android side still enforces one lock per real window id; this key only
-// keeps two agents targeting different windows out of each other's way.
-func windowKey(v any) string {
-	switch x := v.(type) {
-	case string:
-		return "s:" + strings.TrimSpace(x)
-	case float64:
-		return fmt.Sprintf("id:%d", int64(x))
-	case int:
-		return fmt.Sprintf("id:%d", x)
-	case int64:
-		return fmt.Sprintf("id:%d", x)
-	case json.Number:
-		return "id:" + x.String()
-	case map[string]any:
-		var parts []string
-		for _, k := range []string{"id", "slot", "package"} {
-			if val, ok := x[k]; ok && val != nil {
-				parts = append(parts, fmt.Sprintf("%s=%v", k, val))
-			}
-		}
-		sort.Strings(parts)
-		return "o:" + strings.Join(parts, ",")
-	}
-	b, _ := json.Marshal(v)
-	return "o:" + string(b)
-}
-
-// scopeFromArgs is the lease scope a tool call uses: global when no window
-// is named, else the named window.
-func scopeFromArgs(args map[string]any) string {
-	if args == nil {
-		return ""
-	}
-	w, ok := args["window"]
-	if !ok || w == nil {
-		return ""
-	}
-	return "w:" + windowKey(w)
-}
-
-// scopeLabel is how a scope is shown to a person.
-func scopeLabel(scope string) string {
-	if scope == "" {
-		return "screen"
-	}
-	return "window " + strings.TrimPrefix(scope, "w:")
-}
-
-// screenLease serializes multi-step phone screen sessions across OAuth clients.
+// screenLease serializes multi-step phone screen sessions across OAuth clients,
+// and across the agents of one client that have an MCP session each.
 // One client holds the screen (or one window) from its first screen tool until
 // it gives it up (phone_release) or its idle TTL expires; another client
 // calling a screen tool in the meantime is rejected immediately with busy
 // rather than interleaved or queued.
 type screenLease struct {
-	mu       sync.Mutex
-	now      func() time.Time
-	scopes   map[string]*leaseScope
-	locks    map[string]*sessionLock
-	acquired uint64 // counts acquisitions (leases and locks) that succeeded
+	mu     sync.Mutex
+	now    func() time.Time
+	scopes map[string]*leaseScope
+	locks  map[string]*sessionLock
+	// acquired counts, per client and per agentKey, the leases and locks it
+	// was given, and stepped how many of them were only for a step.
+	acquired, stepped map[string]uint64
+	// sessions are those that called a tool lately, by agentKey.
+	sessions map[string]*sessionUse
+	// lasting are the clients that go on in the session they opened, parallel
+	// those of them that do so in several at a time.
+	lasting, parallel map[string]bool
+	// latest is the session that called last, of each client.
+	latest map[string]string
+	// streams counts the open event streams, by agentKey.
+	streams map[string]int
+	// born is when the server was started, in ms of the time of day.
+	born int64
+	// wall is the time of day, which session ids carry; now runs ahead of it
+	// by the time the phone was asleep.
+	wall func() time.Time
 }
 
 func newScreenLease(now func() time.Time) *screenLease {
-	return &screenLease{now: now, scopes: map[string]*leaseScope{}, locks: map[string]*sessionLock{}}
+	return &screenLease{now: now, scopes: map[string]*leaseScope{}, locks: map[string]*sessionLock{}, acquired: map[string]uint64{}, stepped: map[string]uint64{},
+		sessions: map[string]*sessionUse{}, lasting: map[string]bool{}, parallel: map[string]bool{}, latest: map[string]string{}, streams: map[string]int{}, wall: now}
 }
 
 func (l *screenLease) expireLocked(now time.Time) {
@@ -236,7 +231,7 @@ func (l *screenLease) expireLocked(now time.Time) {
 }
 
 func (l *screenLease) ttlForLocked(sc *leaseScope, use screenUse) time.Duration {
-	if sc.hasControl || use == screenControl {
+	if sc.hasControl || sc.controls > 0 || use == screenControl {
 		return screenLeaseControlTTL
 	}
 	return screenLeaseReadTTL
@@ -244,17 +239,129 @@ func (l *screenLease) ttlForLocked(sc *leaseScope, use screenUse) time.Duration 
 
 // acquire claims or renews the whole-screen lease for caller.
 func (l *screenLease) acquire(caller rpcCaller, tool string, use screenUse) (func(), time.Duration, *leaseConflict) {
-	return l.acquireScope(caller, tool, use, "")
+	end, ttl, conflict := l.acquireScope(caller, tool, use, "", false, nil)
+	return func() { end(true) }, ttl, conflict
+}
+
+// othersLocked lists what others than agent (an agentKey) hold, as the conflict
+// each would be. Session locks come first: they are the owner's explicit reservation.
+func (l *screenLease) othersLocked(agent string, now time.Time) []*leaseConflict {
+	var out []*leaseConflict
+	clientID, _, _ := strings.Cut(agent, agentKeySep)
+	for key, lk := range l.locks {
+		if l.sameAgentLocked(lk.ownerID, lk.session, agent) {
+			continue
+		}
+		retry := remainingMs(lk.expiresAt, now)
+		if lk.inFlight > 0 && lk.activeTool == "phone_release" {
+			retry = int64(screenLeaseControlTTL / time.Millisecond)
+		}
+		out = append(out, &leaseConflict{
+			OwnerID:      lk.ownerID,
+			OwnerName:    lk.ownerName,
+			InFlight:     lk.inFlight > 0,
+			ActiveTool:   lk.activeTool,
+			RetryAfterMs: retry,
+			Lock:         true,
+			Scope:        key,
+			SameLogin:    lk.ownerID == clientID,
+			Follows:      l.followsLocked(lk.ownerID, lk.session, agent, true),
+		})
+	}
+	for key, sc := range l.scopes {
+		if l.sameAgentLocked(sc.ownerID, sc.session, agent) {
+			continue
+		}
+		// One whose event stream is open is only thinking.
+		if sc.inFlight == 0 && l.streams[sc.ownerID+agentKeySep+sc.session] == 0 && l.followsLocked(sc.ownerID, sc.session, agent, false) {
+			continue
+		}
+		retry := remainingMs(sc.expiresAt, now)
+		tool := ""
+		if sc.inFlight > 0 {
+			tool = sc.activeTool
+			if sc.inFlight > sc.steps {
+				retry = l.ttlForLocked(sc, screenNone).Milliseconds()
+			} else {
+				retry = max(retry, stepRetryMs)
+			}
+		}
+		out = append(out, &leaseConflict{
+			OwnerID:      sc.ownerID,
+			OwnerName:    sc.ownerName,
+			InFlight:     sc.inFlight > 0,
+			ActiveTool:   tool,
+			RetryAfterMs: retry,
+			Scope:        key,
+			SameLogin:    sc.ownerID == clientID,
+		})
+	}
+	return out
+}
+
+// othersHold reports whether anybody but agent has a lease or a lock.
+func (l *screenLease) othersHold(agent string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	l.expireLocked(now)
+	return len(l.othersLocked(agent, now)) > 0
+}
+
+// conflictLocked is what keeps agent out of scope, or nil: of several, the
+// one that lasts longest. apart holds what the phone has said about scopes
+// named in another way: true for a different window, false for the same one.
+func (l *screenLease) conflictLocked(agent, scope string, apart map[string]bool, now time.Time) *leaseConflict {
+	var sure, unsure *leaseConflict
+	for _, c := range l.othersLocked(agent, now) {
+		c.Whole = scope == ""
+		other, told := apart[c.Scope]
+		// For the whole screen, apart says that the window is gone. A call in it blocks all the same.
+		whole := scope == "" && (c.InFlight || apart == nil)
+		if c.Scope == scope || c.Scope == "" || whole || told && !other {
+			if sure == nil || c.outlasts(sure) {
+				sure = c
+			}
+			continue
+		}
+		if told || slotsApart(c.Scope, scope) {
+			continue
+		}
+		if unsure == nil {
+			unsure = c
+		}
+		if !slices.Contains(unsure.ask, c.Scope) {
+			unsure.ask = append(unsure.ask, c.Scope)
+		}
+	}
+	if sure != nil {
+		return sure
+	}
+	return unsure
+}
+
+// outlasts orders conflicts: the longer one first, then a lock, then by name.
+func (c *leaseConflict) outlasts(o *leaseConflict) bool {
+	if c.RetryAfterMs != o.RetryAfterMs {
+		return c.RetryAfterMs > o.RetryAfterMs
+	}
+	if c.Lock != o.Lock {
+		return c.Lock
+	}
+	return c.Scope < o.Scope
 }
 
 // acquireScope claims or renews the lease for caller in one scope. When
 // another client holds a conflicting scope (or session lock), it returns a
 // conflict immediately without blocking. On success, it returns a release
 // function (which must be called when the tool completes) and the idle TTL
-// that will apply on completion.
-func (l *screenLease) acquireScope(caller rpcCaller, tool string, use screenUse, scope string) (func(), time.Duration, *leaseConflict) {
+// that will apply on completion. A step holds the scope only until it is
+// released: it leaves no idle lease behind and renews none. So does a call
+// released with hold false, which is for one that found no such window. Any
+// other call for a window ends the caller's own idle lease on the whole screen.
+func (l *screenLease) acquireScope(caller rpcCaller, tool string, use screenUse, scope string, step bool, apart map[string]bool) (func(hold bool), time.Duration, *leaseConflict) {
 	if use == screenNone || caller.ClientID == "" {
-		return func() {}, 0, nil
+		return func(bool) {}, 0, nil
 	}
 
 	l.mu.Lock()
@@ -263,72 +370,55 @@ func (l *screenLease) acquireScope(caller rpcCaller, tool string, use screenUse,
 	now := l.now()
 	l.expireLocked(now)
 
-	// Session locks first: they are the owner's explicit reservation.
-	for key, lk := range l.locks {
-		if lk.ownerID == caller.ClientID || !scopeConflicts(key, scope) {
-			continue
-		}
-		retry := remainingMs(lk.expiresAt, now)
-		if lk.inFlight > 0 && lk.activeTool == "phone_release" {
-			retry = int64(screenLeaseControlTTL / time.Millisecond)
-		}
-		return nil, 0, &leaseConflict{
-			OwnerID:      lk.ownerID,
-			OwnerName:    lk.ownerName,
-			InFlight:     lk.inFlight > 0,
-			ActiveTool:   lk.activeTool,
-			RetryAfterMs: retry,
-			Lock:         true,
-		}
+	if c := l.conflictLocked(caller.agentKey(), scope, apart, now); c != nil {
+		return nil, 0, c
 	}
-	for key, sc := range l.scopes {
-		if sc.ownerID == caller.ClientID || !scopeConflicts(key, scope) {
-			continue
-		}
-		var retryMs int64
-		tool := ""
-		if sc.inFlight > 0 {
-			retryMs = l.ttlForLocked(sc, screenNone).Milliseconds()
-			tool = sc.activeTool
-		} else {
-			retryMs = remainingMs(sc.expiresAt, now)
-		}
-		return nil, 0, &leaseConflict{
-			OwnerID:      sc.ownerID,
-			OwnerName:    sc.ownerName,
-			InFlight:     sc.inFlight > 0,
-			ActiveTool:   tool,
-			RetryAfterMs: retryMs,
-		}
-	}
+	// Past the lock on a window that is gone: it may come back, so nothing is held after the call.
+	step = step || scope == "" && len(l.othersLocked(caller.agentKey(), now)) > 0
 
+	// A client that goes on in one window gives up the whole screen it used to
+	// get there (as in acquireSessionLock), and keeps the window as long.
+	var whole *leaseScope
+	if w := l.scopes[""]; scope != "" && !step && w != nil && w.ownerID == caller.ClientID && w.inFlight == 0 {
+		whole = w
+		delete(l.scopes, "")
+	}
 	sc := l.scopes[scope]
 	if sc == nil {
 		sc = &leaseScope{key: scope}
 		l.scopes[scope] = sc
 	}
+	sc.hasControl = sc.hasControl || whole != nil && whole.hasControl
 	sc.ownerID = caller.ClientID
+	sc.session = caller.Session
 	sc.ownerName = caller.displayName()
 	sc.inFlight++
-	sc.acquired++
-	l.acquired++
+	l.countLocked(caller, step)
 	sc.activeTool = tool
-	if use == screenControl {
-		sc.hasControl = true
+	if step {
+		sc.steps++
+	} else if use == screenControl {
+		sc.controls++
 	}
 	ttl := l.ttlForLocked(sc, use)
 
+	count := l.countKeyLocked(caller.agentKey())
+	given := l.acquired[count] - l.stepped[count]
 	var once sync.Once
-	return func() {
+	return func(hold bool) {
 		once.Do(func() {
-			l.finish(caller.ClientID, scope, use)
+			l.finish(caller, scope, use, step, hold, whole, count, given)
 		})
 	}, ttl, nil
 }
 
-func (l *screenLease) finish(clientID, scope string, use screenUse) {
+// finish ends a call. whole is the lease on the whole screen that it gave up,
+// when it had been given this many scopes under count, without those of steps.
+func (l *screenLease) finish(caller rpcCaller, scope string, use screenUse, step, hold bool, whole *leaseScope, count string, given uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	clientID := caller.ClientID
+	l.usedLocked(caller)
 
 	sc := l.scopes[scope]
 	if sc == nil || sc.ownerID != clientID {
@@ -340,6 +430,25 @@ func (l *screenLease) finish(clientID, scope string, use screenUse) {
 	if sc.inFlight == 0 {
 		sc.activeTool = ""
 	}
+	if step {
+		sc.steps = max(sc.steps-1, 0)
+		return
+	}
+	if use == screenControl {
+		sc.controls = max(sc.controls-1, 0)
+		sc.hasControl = sc.hasControl || hold
+	}
+	if !hold {
+		// There was no such window, or a script did nothing in it: the client
+		// has the whole screen back, unless it went on elsewhere or another
+		// client came in meanwhile.
+		now := l.now()
+		l.expireLocked(now)
+		if whole != nil && l.scopes[""] == nil && l.acquired[count]-l.stepped[count] == given && len(l.othersLocked(caller.agentKey(), now)) == 0 {
+			l.scopes[""] = whole
+		}
+		return
+	}
 	nextExpiry := l.now().Add(l.ttlForLocked(sc, use))
 	if nextExpiry.After(sc.expiresAt) {
 		sc.expiresAt = nextExpiry
@@ -349,10 +458,10 @@ func (l *screenLease) finish(clientID, scope string, use screenUse) {
 // Why a release gave nothing up.
 const (
 	releaseNotHeld  = "not_held"  // the client does not hold the screen
-	releaseInFlight = "in_flight" // a call of the client, or an input on the phone, is still running
+	releaseInFlight = "in_flight" // a call of the client, or an input it sent to the phone, is still running
 )
 
-// beginRelease starts giving up every lease and session lock clientID holds.
+// beginRelease starts giving up every lease and session lock agent holds.
 // Until the returned func runs, they stay with the client as if a call were
 // running, so the phone can be asked first and no other client gets in
 // between. The func is told whether the phone agreed, frees the scopes if so,
@@ -360,11 +469,12 @@ const (
 // them, also when that call is over already. A lease that is kept ends when it
 // would have ended without the release. finish is nil, and reason says why,
 // when there is nothing to give up.
-func (l *screenLease) beginRelease(clientID, tool string) (finish func(agreed bool) bool, reason string) {
+func (l *screenLease) beginRelease(agent, tool string) (finish func(agreed bool) bool, reason string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
 	l.expireLocked(now)
+	clientID, _, _ := strings.Cut(agent, agentKeySep)
 	if clientID == "" {
 		return nil, releaseNotHeld
 	}
@@ -372,13 +482,13 @@ func (l *screenLease) beginRelease(clientID, tool string) (finish func(agreed bo
 	var ownedLocks []*sessionLock
 	inFlight := 0
 	for _, sc := range l.scopes {
-		if sc.ownerID == clientID {
+		if l.sameAgentLocked(sc.ownerID, sc.session, agent) {
 			ownedScopes = append(ownedScopes, sc)
 			inFlight += sc.inFlight
 		}
 	}
 	for _, lk := range l.locks {
-		if lk.ownerID == clientID {
+		if l.sameAgentLocked(lk.ownerID, lk.session, agent) {
 			ownedLocks = append(ownedLocks, lk)
 			inFlight += lk.inFlight
 		}
@@ -389,7 +499,8 @@ func (l *screenLease) beginRelease(clientID, tool string) (finish func(agreed bo
 	if inFlight > 0 {
 		return nil, releaseInFlight
 	}
-	acquired := l.acquired
+	count := l.countKeyLocked(agent)
+	acquired := l.acquired[count]
 	for _, sc := range ownedScopes {
 		sc.inFlight++
 		sc.activeTool = tool
@@ -426,7 +537,7 @@ func (l *screenLease) beginRelease(clientID, tool string) (finish func(agreed bo
 		if len(stillScopes) == 0 && len(stillLocks) == 0 {
 			return true
 		}
-		if !agreed || l.acquired != acquired {
+		if !agreed || l.acquired[count] != acquired {
 			return false
 		}
 		for _, sc := range stillScopes {
@@ -496,13 +607,14 @@ func (l *screenLease) snapshotScopeLocked(scope, viewerID string, now time.Time)
 		Owner:    sc.ownerName,
 		InFlight: sc.inFlight > 0,
 	}
+	mine := false
 	if viewerID != "" {
-		mine := sc.ownerID == viewerID
+		mine = l.sameAgentLocked(sc.ownerID, sc.session, viewerID)
 		snap.Mine = &mine
 	}
 	if sc.inFlight > 0 {
 		snap.ActiveTool = sc.activeTool
-	} else {
+	} else if !mine {
 		ms := remainingMs(sc.expiresAt, now)
 		snap.ExpiresInMs = &ms
 	}
@@ -510,7 +622,8 @@ func (l *screenLease) snapshotScopeLocked(scope, viewerID string, now time.Time)
 }
 
 // acquireSessionLock reserves scope for caller until released or ttl expires.
-func (l *screenLease) acquireSessionLock(caller rpcCaller, scope, label string, ttl time.Duration) (map[string]any, *leaseConflict) {
+// apart is as in conflictLocked.
+func (l *screenLease) acquireSessionLock(caller rpcCaller, scope, label string, ttl time.Duration, apart map[string]bool) (map[string]any, *leaseConflict) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -524,47 +637,16 @@ func (l *screenLease) acquireSessionLock(caller rpcCaller, scope, label string, 
 	if ttl > sessionLockMaxTTL {
 		ttl = sessionLockMaxTTL
 	}
-	// Existing locks that conflict (same scope, or one side is global).
-	for key, lk := range l.locks {
-		if !scopeConflicts(key, scope) {
-			continue
-		}
-		if lk.ownerID != caller.ClientID {
-			return nil, &leaseConflict{
-				OwnerID:      lk.ownerID,
-				OwnerName:    lk.ownerName,
-				InFlight:     lk.inFlight > 0,
-				ActiveTool:   lk.activeTool,
-				RetryAfterMs: remainingMs(lk.expiresAt, now),
-				Lock:         true,
-			}
-		}
-		if key != scope {
-			// The caller itself holds a conflicting lock; two scopes of the
-			// same client may coexist only if they do not conflict.
-			return nil, &leaseConflict{
-				OwnerID:      lk.ownerID,
-				OwnerName:    lk.ownerName,
-				RetryAfterMs: remainingMs(lk.expiresAt, now),
-				Lock:         true,
-			}
-		}
+	if scope == "" {
+		apart = nil // two locks for one place would not add up
 	}
-	// Active tool leases owned by others in a conflicting scope.
-	for key, sc := range l.scopes {
-		if sc.ownerID == caller.ClientID || !scopeConflicts(key, scope) {
-			continue
-		}
-		retry := remainingMs(sc.expiresAt, now)
-		if sc.inFlight > 0 {
-			retry = l.ttlForLocked(sc, screenNone).Milliseconds()
-		}
-		return nil, &leaseConflict{
-			OwnerID:      sc.ownerID,
-			OwnerName:    sc.ownerName,
-			InFlight:     sc.inFlight > 0,
-			ActiveTool:   sc.activeTool,
-			RetryAfterMs: retry,
+	if c := l.conflictLocked(caller.agentKey(), scope, apart, now); c != nil {
+		return nil, c
+	}
+	// One client's locks on the whole screen and on a window do not add up.
+	for key, lk := range l.locks {
+		if l.sameAgentLocked(lk.ownerID, lk.session, caller.agentKey()) && key != scope && (key == "" || scope == "") {
+			return nil, &leaseConflict{OwnerID: lk.ownerID, OwnerName: lk.ownerName, Lock: true, Own: true, Scope: key}
 		}
 	}
 	lk := l.locks[scope]
@@ -573,21 +655,46 @@ func (l *screenLease) acquireSessionLock(caller rpcCaller, scope, label string, 
 		l.locks[scope] = lk
 	}
 	lk.ownerID = caller.ClientID
+	lk.session = caller.Session
 	lk.ownerName = caller.displayName()
+	previous := lk.label
 	if label != "" {
 		lk.label = label
 	}
 	lk.expiresAt = now.Add(ttl)
-	l.acquired++
-	return l.lockMapLocked(lk, caller.ClientID, now), nil
+	l.countLocked(caller, false)
+	// A client that settles for one window gives up the whole screen it used
+	// to get there, or the lock would keep everybody out of the other window.
+	if sc := l.scopes[""]; scope != "" && sc != nil && sc.ownerID == caller.ClientID && sc.inFlight == 0 { // nobody else's: see conflictLocked
+		delete(l.scopes, "")
+	}
+	m := l.lockMapLocked(lk, caller.agentKey(), now)
+	// Agents that share a connection are one client. Another label is the sign
+	// that one of them holds this window already.
+	if label != "" && previous != "" && previous != label {
+		m["renewed"], m["previous_label"] = true, previous
+	}
+	return m, nil
 }
 
+// holdsLock reports whether agent has a session lock on scope.
+func (l *screenLease) holdsLock(agent, scope string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.expireLocked(l.now())
+	lk := l.locks[scope]
+	return lk != nil && l.sameAgentLocked(lk.ownerID, lk.session, agent)
+}
+
+// releaseSessionLock gives one lock up. An agent whose connection was made anew
+// can free the lock it took before; so can another one that has started since.
 func (l *screenLease) releaseSessionLock(caller rpcCaller, scope string) (bool, string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.expireLocked(l.now())
 	lk := l.locks[scope]
-	if lk == nil || lk.ownerID != caller.ClientID {
+	agent := caller.agentKey()
+	if lk == nil || !l.sameAgentLocked(lk.ownerID, lk.session, agent) && !l.followsLocked(lk.ownerID, lk.session, agent, true) {
 		return false, releaseNotHeld
 	}
 	if lk.inFlight > 0 {
@@ -599,17 +706,17 @@ func (l *screenLease) releaseSessionLock(caller rpcCaller, scope string) (bool, 
 
 func (l *screenLease) lockMapLocked(lk *sessionLock, viewerID string, now time.Time) map[string]any {
 	m := map[string]any{
-		"kind":       "session",
-		"scope":      scopeLabel(lk.key),
-		"owner":      lk.ownerName,
-		"in_flight":  lk.inFlight > 0,
+		"kind":          "session",
+		"scope":         scopeLabel(lk.key),
+		"owner":         lk.ownerName,
+		"in_flight":     lk.inFlight > 0,
 		"expires_in_ms": remainingMs(lk.expiresAt, now),
 	}
 	if lk.label != "" {
 		m["label"] = lk.label
 	}
 	if viewerID != "" {
-		m["mine"] = lk.ownerID == viewerID
+		m["mine"] = l.sameAgentLocked(lk.ownerID, lk.session, viewerID)
 	}
 	if lk.inFlight > 0 && lk.activeTool != "" {
 		m["active_tool"] = lk.activeTool
@@ -641,14 +748,16 @@ func (l *screenLease) locksSnapshot(viewerID string) []map[string]any {
 			"owner":     sc.ownerName,
 			"in_flight": sc.inFlight > 0,
 		}
+		mine := viewerID != "" && l.sameAgentLocked(sc.ownerID, sc.session, viewerID)
 		if viewerID != "" {
-			m["mine"] = sc.ownerID == viewerID
+			m["mine"] = mine
 		}
 		if sc.inFlight > 0 {
 			if sc.activeTool != "" {
 				m["active_tool"] = sc.activeTool
 			}
-		} else {
+		} else if !mine {
+			// Each call of its owner renews it: to that one the number would only look like time running out.
 			m["expires_in_ms"] = remainingMs(sc.expiresAt, now)
 		}
 		out = append(out, m)
@@ -665,25 +774,40 @@ func (l *screenLease) locksSnapshot(viewerID string) []map[string]any {
 }
 
 func formatConflictMessage(c *leaseConflict) string {
+	if c.Own {
+		scope := c.Scope
+		if scope == "" {
+			scope = "the whole screen"
+		}
+		return "You already hold a phone lock on " + scope + "; release it first."
+	}
+	uses, lease, lock := "the phone screen", "the phone screen lease", "a phone lock"
+	if c.Scope != "" {
+		uses, lease, lock = c.Scope, c.Scope, "a phone lock on "+c.Scope
+	}
+	who := "Another client"
+	if c.SameLogin {
+		who = "Another agent on the same login"
+	}
 	if c.Lock {
 		secs := (c.RetryAfterMs + 999) / 1000
 		if secs < 1 {
 			secs = 1
 		}
 		if c.InFlight && c.ActiveTool != "" {
-			return fmt.Sprintf("Another client (%s) is currently using the phone screen (%s).", c.OwnerName, c.ActiveTool)
+			return fmt.Sprintf(who+" (%s) is currently using %s (%s).", c.OwnerName, uses, c.ActiveTool)
 		}
-		return fmt.Sprintf("Another client (%s) holds a phone lock for %ds more.", c.OwnerName, secs)
+		return fmt.Sprintf(who+" (%s) holds %s for %ds more.", c.OwnerName, lock, secs)
 	}
 	if c.InFlight {
 		if c.ActiveTool != "" {
-			return fmt.Sprintf("Another client (%s) is currently using the phone screen (%s).", c.OwnerName, c.ActiveTool)
+			return fmt.Sprintf(who+" (%s) is currently using %s (%s).", c.OwnerName, uses, c.ActiveTool)
 		}
-		return fmt.Sprintf("Another client (%s) is currently using the phone screen.", c.OwnerName)
+		return fmt.Sprintf(who+" (%s) is currently using %s.", c.OwnerName, uses)
 	}
 	secs := (c.RetryAfterMs + 999) / 1000
 	if secs < 1 {
 		secs = 1
 	}
-	return fmt.Sprintf("Another client (%s) holds the phone screen lease for %ds more.", c.OwnerName, secs)
+	return fmt.Sprintf(who+" (%s) holds %s for %ds more.", c.OwnerName, lease, secs)
 }

@@ -1,14 +1,21 @@
 package me.hyunseob.droidpod;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
+import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.PrintStream;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
@@ -17,10 +24,14 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TimeZone;
+import java.util.function.Consumer;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.shadows.ShadowLog;
 import org.robolectric.shadows.ShadowNetworkCapabilities;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
@@ -41,9 +52,17 @@ public class BridgeSupervisorTest {
     private static final File LIB = new File("/tmp/droidpod-test-native");
     private static final File RUN = new File("/tmp/droidpod-test-run");
 
+    private final TimeZone zone = TimeZone.getDefault();
+
+    @After
+    public void zoneBack() {
+        TimeZone.setDefault(zone);
+    }
+
     @Before
     public void freshInstall() throws Exception {
         TestApp.reset();
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Seoul"));
         for (File dir : new File[] {LIB, RUN}) {
             File[] old = dir.listFiles();
             if (old != null) for (File f : old) f.delete();
@@ -109,6 +128,94 @@ public class BridgeSupervisorTest {
         log.text("  launches: " + new String(Files.readAllBytes(new File(RUN, "count").toPath()),
                 StandardCharsets.UTF_8).trim() + "\n");
         Golden.check("supervisor-launch", log.text());
+    }
+
+    @Test
+    public void aModeChosenDuringTheLaunchIsApplied() throws Exception {
+        changedDuringTheLaunch(b -> BridgeService.setNetworkMode(TestApp.app(), Prefs.MODE_TAILNET), "tailnet pixel key-1");
+        assertFalse("the diagnostics show no Funnel start", TestApp.app()
+                .getSharedPreferences("connection_history", Context.MODE_PRIVATE).getAll().containsValue("FUNNEL_START"));
+    }
+
+    @Test
+    public void aHostnameSetDuringTheLaunchIsApplied() throws Exception {
+        changedDuringTheLaunch(b -> b.service.onStartCommand(
+                new Intent().putExtra(Prefs.KEY_HOSTNAME, "pixel-two"), 0, 1), "funnel pixel-two key-1");
+    }
+
+    @Test
+    public void anAuthKeySetDuringTheLaunchIsApplied() throws Exception {
+        changedDuringTheLaunch(b -> b.service.onStartCommand(
+                new Intent().putExtra(Prefs.KEY_AUTHKEY, "key-2"), 0, 1), "funnel pixel key-2");
+    }
+
+    /** What onDestroy does, at the moment in which there is no process to stop yet. */
+    @Test
+    public void aServiceThatStopsDuringTheLaunchLeavesNoProcess() throws Exception {
+        changedDuringTheLaunch(b -> {
+            b.running(false);
+            b.service.supervisor.restartTsProcess();
+        }, null);
+    }
+
+    /**
+     * Makes a change after the loop has read the settings and before it knows the process it starts, then
+     * expects a process with what the settings say now, at once and as the only one (none for null).
+     */
+    private static void changedDuringTheLaunch(Consumer<Bridge> change, String want) throws Exception {
+        TestApp.prefs().edit().putString(Prefs.KEY_HOSTNAME, "pixel").putString(Prefs.KEY_AUTHKEY, "key-1").commit();
+        File runs = new File(RUN, "runs");
+        runs.createNewFile();
+        File bin = new File(LIB, "libtsfunnel.so");
+        Files.write(bin.toPath(), ("#!/bin/sh\necho \"$$ $TS_MODE $TS_HOSTNAME $TS_AUTHKEY\" >> " + runs + "\nexec sleep 30\n")
+                .getBytes(StandardCharsets.UTF_8));
+        if (!bin.setExecutable(true)) throw new AssertionError("cannot make the fake tsfunnel executable");
+        Bridge b = new Bridge(new Transcript());
+        b.service.getApplicationInfo().nativeLibraryDir = LIB.getPath();
+        TestApp.running(b.service);
+        Set<Thread> before = Thread.getAllStackTraces().keySet();
+        long[] changedAt = new long[1];
+        PrintStream log = ShadowLog.stream;
+        ShadowLog.stream = new PrintStream(new ByteArrayOutputStream()) {
+            @Override
+            public void println(String line) {
+                if (changedAt[0] != 0 || !line.contains("Launching ")) return;
+                changedAt[0] = System.currentTimeMillis();
+                change.accept(b);
+            }
+        };
+        try {
+            b.running(true).startSupervisor();
+            if (want != null) {
+                await("a process with the new settings", () -> last(runs).endsWith(" " + want));
+                long took = System.currentTimeMillis() - changedAt[0];
+                assertTrue("without the 3 seconds after a process that ended by itself: " + took, took < 3000);
+                assertEquals(want.startsWith("funnel"), BridgeState.get().childFunnel);
+                assertNotEquals(0L, BridgeState.get().childStartedAt);
+            } else {
+                Thread.sleep(1500);
+                assertEquals(0L, BridgeState.get().childStartedAt);
+            }
+            List<String> all = Files.readAllLines(runs.toPath(), StandardCharsets.UTF_8);
+            for (String run : all) {
+                boolean current = want != null && run.equals(all.get(all.size() - 1));
+                assertEquals(all + " " + run, current, new File("/proc/" + run.split(" ")[0]).exists());
+            }
+        } finally {
+            ShadowLog.stream = log;
+            b.running(false);
+            b.service.supervisor.restartTsProcess();
+            for (Thread t : Thread.getAllStackTraces().keySet()) {
+                if (before.contains(t) || t.getName().startsWith("droidpod-") || !t.getName().startsWith("Thread-")) continue;
+                t.join(20_000);
+                if (t.isAlive()) throw new AssertionError("the loop did not end");
+            }
+        }
+    }
+
+    private static String last(File lines) throws Exception {
+        List<String> all = Files.readAllLines(lines.toPath(), StandardCharsets.UTF_8);
+        return all.isEmpty() ? "" : all.get(all.size() - 1);
     }
 
     @Test
@@ -360,8 +467,8 @@ public class BridgeSupervisorTest {
                 + "n=$(cat " + run + "/count 2>/dev/null || echo 0)\n"
                 + "n=$((n+1))\n"
                 + "echo $n > " + run + "/count\n"
-                + "for v in TS_HOSTNAME TS_AUTHKEY TS_MODE DROIDPOD_PAUSED LOCAL_RPC_URL LOCAL_CONTROL_ADDR LOCAL_SECRET"
-                + " TS_STATE_DIR HOME TMPDIR ANDROID_IFACES ANDROID_DEFAULT_IFACE ANDROID_DNS; do\n"
+                + "for v in DROIDPOD_NAME TS_HOSTNAME TS_AUTHKEY TS_MODE DROIDPOD_SUPERVISED DROIDPOD_PAUSED LOCAL_RPC_URL LOCAL_CONTROL_ADDR LOCAL_SECRET"
+                + " DROIDPOD_TIME_ZONE DROIDPOD_UTC_OFFSET_MIN TS_STATE_DIR HOME TMPDIR ANDROID_IFACES ANDROID_DEFAULT_IFACE ANDROID_DNS; do\n"
                 + "  if eval \"[ -n \\\"\\${$v+x}\\\" ]\"; then eval \"echo $v=\\$$v\"; else echo \"$v is not set\"; fi\n"
                 + "done > " + run + "/env.$n\n"
                 + "echo 'tsfunnel starting'\n"

@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- No notificationTimeout: with one Android keeps only the last event of a kind within that time, and
+     a protected app's short message (toast) goes unnoticed when a notification comes right after it. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeAllMask"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds|flagIncludeNotImportantViews|flagInputMethodEditor"
     android:isAccessibilityTool="true"
+    android:canRequestFilterKeyEvents="true"
     android:canPerformGestures="true"
     android:canTakeScreenshot="true"
-    android:canRetrieveWindowContent="true"
-    android:notificationTimeout="50" />
+    android:canRetrieveWindowContent="true" />

@@ -40,26 +40,26 @@
   pref paused: true -> false
 == another input is still running
 > click {}
-  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone."}
+  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone.","retry_after_ms":1000}
   journal: (empty)
 > type {}
-  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone."}
+  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone.","retry_after_ms":1000}
   journal: (empty)
 > scroll {}
-  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone."}
+  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone.","retry_after_ms":1000}
   journal: (empty)
 > global_action {}
-  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone."}
+  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone.","retry_after_ms":1000}
   journal: (empty)
 > open_app {}
-  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone."}
+  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone.","retry_after_ms":1000}
   journal: (empty)
 > open_url {}
-  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone."}
+  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone.","retry_after_ms":1000}
   journal: (empty)
 > reply_notification {}
-  answers: {"outcome":"not_sent","error_code":"busy","error":"Another input (phone_scroll) is still running on the phone."}
-  journal: (empty)
+  answers: {"outcome":"not_sent","error_code":"notification_listener_disabled","error":"Notification access is not enabled for DroidPod on the phone."}
+  journal: {"tool":"phone_reply_notification","ts":<ts>,"outcome":"not_sent","summary":"0 chars","error_code":"notification_listener_disabled","took_ms":<took_ms>}
 > get_tree {}
   answers: {"error_code":"accessibility_disabled","error":"The DroidPod accessibility service is not enabled on the phone."}
 > get_notifications {}

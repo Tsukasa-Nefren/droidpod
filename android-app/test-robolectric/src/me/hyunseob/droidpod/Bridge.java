@@ -94,7 +94,8 @@ final class Bridge {
 
     private static String lastJournalEntry() {
         try {
-            JSONArray all = ReflectionHelpers.callStaticMethod(RpcDispatcher.class, "journalJson");
+            JSONArray all = ReflectionHelpers.callStaticMethod(RpcDispatcher.class, "journalJson",
+                ClassParameter.from(String.class, ""));
             return all.length() == 0 ? "(empty)" : all.getJSONObject(all.length() - 1).toString();
         } catch (Exception e) {
             throw new RuntimeException(e);
@@ -104,6 +105,7 @@ final class Bridge {
     /** Without the values that differ from run to run or release to release: times, durations, the app's version. */
     static String stable(String json) {
         return json.replaceAll("\"(ts|took_ms|tailscale_key_expiry_at)\":(\\s*)\\d+", "\"$1\":$2<$1>")
+                .replaceAll("( started at )\\d+", "$1<ts>")
                 .replaceAll("\"current\":(\\s*)\"[0-9.]+\"", "\"current\":$1\"<version>\"");
     }
 }

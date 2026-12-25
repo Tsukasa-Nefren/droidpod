@@ -2,6 +2,7 @@ package me.hyunseob.droidpod;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.util.Log;
 import java.security.SecureRandom;
@@ -23,6 +24,7 @@ final class Prefs {
     public static final String KEY_PAIRING_CODE = "pairing_code";
     /** Kill switch: while true, nothing remote reaches the phone. Survives restarts. */
     public static final String KEY_PAUSED = "paused";
+    private static final String KEY_HARDWARE_PAUSE = "hardware_pause";
     /** Sensitive App Guard, on unless the user turns it off. */
     public static final String KEY_SENSITIVE_GUARD = "sensitive_guard";
     /** The owner's protected apps, as {@link SensitiveApps#of} reads them. */
@@ -40,11 +42,13 @@ final class Prefs {
     public static final String KEY_WEBHOOK_SECRET = "webhook_secret";
     /** Optional comma-separated package filter; empty pushes every app the guard allows. */
     public static final String KEY_WEBHOOK_PACKAGES = "webhook_packages";
-    public static final String DEFAULT_HOSTNAME = "droidpod";
+    public static final String DEFAULT_HOSTNAME = Edition.HOSTNAME;
     /** Set by MainActivity once the initial 5-step setup has completed at least once. */
     public static final String KEY_SETUP_COMPLETED = "setup_completed_once";
     /** Set when the user requests a Tailscale node reset; cleared only after tsnet state is deleted. */
     static final String KEY_PENDING_TS_RESET = "pending_ts_reset";
+    /** Set once Android has connected the accessibility service: only then its absence is a loss. */
+    static final String KEY_ACCESSIBILITY_SEEN = "accessibility_connected_once";
     static final String KEY_LAST_EXIT_TS = "last_seen_exit_ts";
     /** Whether the app asks GitHub once a day for a newer release, on by default. */
     static final String KEY_UPDATE_CHECKS = "update_checks";
@@ -137,6 +141,27 @@ final class Prefs {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_PAUSED, false);
     }
 
+    static boolean hardwarePauseEnabled(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_HARDWARE_PAUSE, false);
+    }
+
+    static void setHardwarePause(Context ctx, boolean enabled) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_HARDWARE_PAUSE, enabled).apply();
+        PhoneAccessibilityService service = PhoneAccessibilityService.instance;
+        if (service != null) service.updateHardwarePause();
+    }
+
+    static boolean accessibilitySeen(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ACCESSIBILITY_SEEN, false);
+    }
+
+    static void setAccessibilitySeen(Context ctx, boolean seen) {
+        SharedPreferences.Editor ed = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+        if (seen) ed.putBoolean(KEY_ACCESSIBILITY_SEEN, true);
+        else ed.remove(KEY_ACCESSIBILITY_SEEN);
+        ed.apply();
+    }
+
     static boolean isPendingTsReset(Context ctx) {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_PENDING_TS_RESET, false);
     }
@@ -148,21 +173,44 @@ final class Prefs {
         return ed.commit();
     }
 
-    public static boolean sensitiveGuardEnabled(Context ctx) {
+    /** The owner's switch. */
+    static boolean guardSwitchOn(Context ctx) {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SENSITIVE_GUARD, true);
+    }
+
+    /** Whether there is anything to protect: by the owner's switch, or another DroidPod, which no switch opens. */
+    public static boolean sensitiveGuardEnabled(Context ctx) {
+        if (guardSwitchOn(ctx)) return true;
+        for (String pkg : Edition.KNOWN) {
+            if (!Edition.isOther(pkg)) continue;
+            try {
+                ctx.getPackageManager().getPackageInfo(pkg, 0);
+                return true;
+            } catch (PackageManager.NameNotFoundException ignored) {
+                // Not on this phone.
+            }
+        }
+        return false;
     }
 
     public static void setSensitiveGuard(Context ctx, boolean enabled) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SENSITIVE_GUARD, enabled).apply();
+        NotificationBridgeService.protectedAppsChanged(ctx);
         Log.i(TAG, "sensitive_guard=" + enabled);
     }
 
     /**
-     * The protected apps: only the owner's saved rules. Read for
-     * every check and never kept by a caller for longer than one pass, so a
-     * change counts at once and a fresh process cannot check without it.
+     * The protected apps: the owner's saved rules while the switch is on, and
+     * always any other DroidPod. Read for every check and never kept by a
+     * caller for longer than one pass, so a change counts at once and a fresh
+     * process cannot check without it.
      */
     static SensitiveApps sensitiveApps(Context ctx) {
+        return guardSwitchOn(ctx) ? savedSensitiveApps(ctx) : SensitiveApps.of("");
+    }
+
+    /** The owner's list, whether or not the switch is on. For the screen that edits it. */
+    static SensitiveApps savedSensitiveApps(Context ctx) {
         return SensitiveApps.of(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_GUARD_APPS, ""));
     }
 

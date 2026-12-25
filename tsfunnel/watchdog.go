@@ -18,6 +18,13 @@ const (
 	watchdogPollInterval = 30 * time.Second
 	watchdogRebindAfter  = 60 * time.Second
 	watchdogRestartAfter = 3 * time.Minute
+	// watchdogLookInterval is how often a sleep of the phone is looked for,
+	// in awake time: in Doze a phone may wake for a few seconds only.
+	watchdogLookInterval = 5 * time.Second
+	// A sleep longer than wakeAfterSleep ends with a rebind, but a phone that
+	// wakes many times an hour gets one in wakeRebindEvery at most.
+	wakeAfterSleep  = time.Minute
+	wakeRebindEvery = 5 * time.Minute
 )
 
 // watchdogRecheckDelays are the extra status reads after a network rebind,
@@ -51,6 +58,18 @@ type tsWatchdog struct {
 	onRestart    func(reason string)
 	rebindAfter  time.Duration
 	restartAfter time.Duration
+	// asleep is how long the phone has slept (see suspended).
+	asleep    func() time.Duration
+	lookEvery time.Duration
+	// lastContact is when a client last got through (see transportStats).
+	lastContact func() time.Time
+	// public checks the way in from outside; nil outside Funnel mode.
+	public *publicCheck
+
+	// Only the poller's own goroutine uses these.
+	sleptBefore  time.Duration // asleep at the last look
+	woke         bool          // a long sleep ended and nothing was done about it yet
+	wakeRebindAt time.Time     // counts the time asleep
 
 	health            tailscaleHealth
 	hasSnapshot       bool
@@ -86,6 +105,9 @@ func newTSWatchdog(
 		onRestart:    onRestart,
 		rebindAfter:  watchdogRebindAfter,
 		restartAfter: watchdogRestartAfter,
+		asleep:       func() time.Duration { return 0 },
+		lookEvery:    watchdogLookInterval,
+		lastContact:  func() time.Time { return time.Time{} },
 		recheck:      make(chan struct{}, 1),
 	}
 }
@@ -276,7 +298,13 @@ func (w *tsWatchdog) advanceUnhealthyLocked(now time.Time) (needRebind bool, res
 		return false, ""
 	}
 	elapsed := now.Sub(w.unhealthySince)
-	if elapsed >= w.restartAfter && !w.restarted {
+	// Offline only means that the coordination server is not reached. As long
+	// as clients still get through, a restart would cut them off for nothing.
+	cutOff := elapsed
+	if c := w.lastContact(); c.After(w.unhealthySince) {
+		cutOff = now.Sub(c)
+	}
+	if cutOff >= w.restartAfter && !w.restarted {
 		w.restarted = true
 		return false, fmt.Sprintf("tailscale offline for %s", elapsed.Round(time.Second))
 	}
@@ -312,6 +340,55 @@ func (w *tsWatchdog) runRecovery(ctx context.Context, needLogin, needRebind bool
 	}
 }
 
+// lookForWake rebinds after a long sleep, as a network change does. Timers
+// stand still while the phone sleeps and Android does not say that it woke, so
+// connections to the relay that died meanwhile (a router that reconnected, a
+// NAT entry that ran out) would be noticed only after minutes awake. A rebind
+// keeps a relay connection that still answers, and closes no connection of a
+// client in either case.
+func (w *tsWatchdog) lookForWake(ctx context.Context) {
+	slept := w.asleep()
+	if slept-w.sleptBefore > wakeAfterSleep {
+		w.woke = true
+	}
+	w.sleptBefore = slept
+	if !w.woke {
+		return
+	}
+	if !w.hostOnline() {
+		w.woke = false // Android reports the network when it is back, and that rebinds.
+		return
+	}
+	now := w.now().Add(slept)
+	if !w.wakeRebindAt.IsZero() && now.Sub(w.wakeRebindAt) < wakeRebindEvery {
+		return
+	}
+	w.woke, w.wakeRebindAt = false, now
+	if w.rebind != nil {
+		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		_, _ = w.rebind(rctx, "woke_up")
+		cancel()
+	}
+	w.recheckSoon()
+}
+
+// serving reports whether the node is up and the phone has a network.
+func (w *tsWatchdog) serving() bool {
+	h := w.snapshot()
+	return h != nil && h.BackendState == "Running" && h.Online && !h.KeyExpired && w.hostOnline()
+}
+
+// restartOnce ends the process unless that is under way already.
+func (w *tsWatchdog) restartOnce(reason string) {
+	w.mu.Lock()
+	again := w.restarted
+	w.restarted = true
+	w.mu.Unlock()
+	if !again {
+		w.runRecovery(context.Background(), false, false, reason)
+	}
+}
+
 // run starts both the IPN bus watcher and the periodic status poller until ctx
 // is cancelled.
 func (w *tsWatchdog) run(ctx context.Context, lc *local.Client, pollInterval time.Duration) {
@@ -323,9 +400,15 @@ func (w *tsWatchdog) run(ctx context.Context, lc *local.Client, pollInterval tim
 	w.pollOnce(ctx, lc)
 
 	go w.watchBus(ctx, lc)
+	if w.public != nil {
+		go w.public.run(ctx, w.lookEvery)
+	}
 
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+	w.sleptBefore = w.asleep()
+	look := time.NewTicker(w.lookEvery)
+	defer look.Stop()
 	recheckTimer := time.NewTimer(time.Hour)
 	recheckTimer.Stop()
 	defer recheckTimer.Stop()
@@ -336,6 +419,8 @@ func (w *tsWatchdog) run(ctx context.Context, lc *local.Client, pollInterval tim
 			return
 		case <-ticker.C:
 			w.pollOnce(ctx, lc)
+		case <-look.C:
+			w.lookForWake(ctx)
 		case <-w.recheck:
 			step = 0
 			recheckTimer.Reset(watchdogRecheckDelays[0])

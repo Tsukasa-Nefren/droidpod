@@ -52,7 +52,11 @@ func TestReadOnlyScopeCannotControl(t *testing.T) {
 		resp := app.handleRPC(ctx, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 		names := map[string]bool{}
 		for _, tool := range resp["result"].(map[string]any)["tools"].([]map[string]any) {
-			names[tool["name"].(string)] = true
+			name := tool["name"].(string)
+			names[name] = true
+			if name == "phone_status" || name == "phone_update" {
+				checkConnectionHelp(t, name, tool["description"].(string))
+			}
 		}
 		return names
 	}
@@ -69,6 +73,7 @@ func TestReadOnlyScopeCannotControl(t *testing.T) {
 	args := map[string]map[string]any{
 		"phone_click":              {"node_id": "n1"},
 		"phone_clipboard":          {"action": "read"},
+		"phone_files":              {"action": "copy", "source": "file_example", "destination": "gallery"},
 		"phone_type":               {"text": "hello"},
 		"phone_scroll":             {"direction": "down"},
 		"phone_drag":               {"x1": 10, "y1": 20, "x2": 100, "y2": 200},
@@ -77,10 +82,13 @@ func TestReadOnlyScopeCannotControl(t *testing.T) {
 		"phone_global_action":      {"action": "home"},
 		"phone_open_app":           {"package": "com.example"},
 		"phone_open_url":           {"url": "https://example.com"},
+		"phone_share":              {"app": "Notes", "text": "hello"},
 		"phone_reply_notification": {"key": "k", "text": "ok"},
 		"phone_read_list":          {"direction": "down"},
 		"phone_update":             {},
 		"phone_lock":               {"action": "acquire"},
+
+		"phone_notification_action": {"notification_key": "k~1", "action": "dismiss"},
 	}
 	for name, spec := range toolActions {
 		if !spec.mutating {

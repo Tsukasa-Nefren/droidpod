@@ -97,6 +97,12 @@ final class ActivityLog {
                 return ctx.getString(R.string.activity_tool_get_tree);
             case "phone_screenshot":
                 return ctx.getString(R.string.activity_tool_screenshot);
+            case "phone_get_pixels":
+                return ctx.getString(R.string.activity_tool_get_pixels);
+            case "phone_ocr":
+                return ctx.getString(R.string.activity_tool_ocr);
+            case "phone_lock":
+                return ctx.getString(R.string.activity_tool_lock);
             case "phone_wait":
                 return ctx.getString(R.string.activity_tool_wait);
             case "phone_list_apps":
@@ -107,6 +113,13 @@ final class ActivityLog {
                 return ctx.getString(R.string.activity_tool_click);
             case "phone_clipboard":
                 return ctx.getString(R.string.activity_tool_clipboard);
+            case "phone_files":
+                if ("write".equals(e.detail)) return ctx.getString(R.string.activity_tool_files_write);
+                if ("list".equals(e.detail)) return ctx.getString(R.string.activity_tool_files_list);
+                if ("get".equals(e.detail)) return ctx.getString(R.string.activity_tool_files_get);
+                if ("upload".equals(e.detail)) return ctx.getString(R.string.activity_tool_files_upload);
+                if ("download".equals(e.detail)) return ctx.getString(R.string.activity_tool_files_download);
+                return ctx.getString(R.string.activity_tool_files);
             case "phone_type":
                 return ctx.getString(R.string.activity_tool_type);
             case "phone_scroll":
@@ -123,10 +136,14 @@ final class ActivityLog {
                 return ctx.getString(R.string.activity_tool_open_app);
             case "phone_open_url":
                 return ctx.getString(R.string.activity_tool_open_url);
+            case "phone_share":
+                return ctx.getString(R.string.activity_tool_share);
             case "phone_release":
                 return ctx.getString(R.string.activity_tool_release);
             case "phone_reply_notification":
                 return ctx.getString(R.string.activity_tool_reply_notification);
+            case "phone_notification_action":
+                return ctx.getString(R.string.activity_tool_notification_action);
             case "phone_read_list":
                 return ctx.getString(R.string.activity_tool_read_list);
             case "phone_update":

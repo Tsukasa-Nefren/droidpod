@@ -6,7 +6,7 @@
   answers: {"outcome":"not_sent","error_code":"invalid_args","error":"app is required."}
   journal: {"tool":"phone_open_app","ts":<ts>,"outcome":"not_sent","summary":"  ","error_code":"invalid_args","took_ms":<took_ms>}
 > open_app {"app":"Maps"}
-  answers: {"outcome":"not_sent","error_code":"app_not_found","error":"No launchable app matches \"Maps\"."}
+  answers: {"outcome":"not_sent","error_code":"app_not_found","error":"No launchable app matches \"Maps\".","hint":"No app with an icon has this in its name or package. It is not installed or has another name here: phone_list_apps without query lists all."}
   journal: {"tool":"phone_open_app","ts":<ts>,"outcome":"not_sent","summary":"Maps","error_code":"app_not_found","took_ms":<took_ms>}
 > open_app {"app":"com.x8bit.bitwarden"}
   answers: {"outcome":"not_sent","error_code":"blocked_app","error":"com.x8bit.bitwarden is protected by Sensitive App Guard.","package":"com.x8bit.bitwarden"}
@@ -62,10 +62,10 @@
   answers: {"outcome":"not_sent","error_code":"invalid_url","error":"The URL needs a scheme, such as https:\/\/."}
   journal: {"tool":"phone_open_url","ts":<ts>,"outcome":"not_sent","summary":"null:\/\/","error_code":"invalid_url","took_ms":<took_ms>}
 > open_app {"app":"Maps"}
-  answers: {"outcome":"not_sent","error_code":"app_not_found","error":"No launchable app matches \"Maps\"."}
+  answers: {"outcome":"not_sent","error_code":"app_not_found","error":"No launchable app matches \"Maps\".","hint":"No app with an icon has this in its name or package. It is not installed or has another name here: phone_list_apps without query lists all."}
   journal: {"tool":"phone_open_app","ts":<ts>,"outcome":"not_sent","summary":"Maps","error_code":"app_not_found","took_ms":<took_ms>}
 == Sensitive App Guard off
 > open_app {"app":"com.x8bit.bitwarden"}
-  answers: {"outcome":"not_sent","error_code":"app_not_found","error":"No launchable app matches \"com.x8bit.bitwarden\"."}
+  answers: {"outcome":"not_sent","error_code":"app_not_found","error":"No launchable app matches \"com.x8bit.bitwarden\".","hint":"No app with an icon has this in its name or package. It is not installed or has another name here: phone_list_apps without query lists all."}
   journal: {"tool":"phone_open_app","ts":<ts>,"outcome":"not_sent","summary":"com.x8bit.bitwarden","error_code":"app_not_found","took_ms":<took_ms>}
   pref sensitive_guard: null -> false
