@@ -758,6 +758,7 @@ out, counts only when there is no other. When two targets fill the same place, s
 drawn on top is meant. If Android does not tell which one that is, the likely hidden one carries `maybe_covered: true`
 (`covered: true` once it is certain). A click by selector reports the control it hit as `match` (`class`, `text`, `desc`, `res_id`), with
 `exact: false` when the label only contains the text that was asked for: check that it is the one you meant. With `index`, `match` has `bounds` too.
+When it is plain text and a control that fits the same words is out of sight, as a button under the keyboard, `hint` says so.
 The `match` of `phone_wait` and of `until_text`, and `candidates`, also say what a click would turn around: `state` (`expanded`, `on`, ...) and `checked`,
 also of the only switch or radio button in the row.
 A label inside a clickable row resolves to the row; `phone_click` accepts selector keys either at the
@@ -867,6 +868,9 @@ that a dialog holds the page still, or that the keyboard leaves the app no room 
   may be missing between the two that each pair in `skipped_between` names.
 - One `phone_scroll` moves the content by most of what the list shows and leaves a part of it in view, so nothing is passed unread.
   What the fixed bars of a web page cover does not count as shown.
+- Without `node_id`, `phone_scroll` takes the largest list. A text field in a web page counts only from a third of the window on:
+  give its `node_id` to scroll a smaller one. A `node_id` that does not say that it scrolls is `not_scrollable`; `hint` has
+  the swipe to try inside it.
 - `phone_scroll` says `reached_end: true` when the list no longer offers that direction. It waits up to 1.5 s for more
   rows first, as `phone_read_list` does; a single scroll with `settle` `fast` or `none` does not. If nothing moves
   although it does, it scrolls once more, another way where there is one, and then answers `moved: false`: not the

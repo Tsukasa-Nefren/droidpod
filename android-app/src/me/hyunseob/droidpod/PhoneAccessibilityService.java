@@ -6391,6 +6391,15 @@ public class PhoneAccessibilityService extends AccessibilityService {
         return target;
     }
 
+    /** What to say when a click goes to plain text while a control with these words is out of sight, as the button of a form under the keyboard; or null. */
+    private String plainHint(AccessibilityNodeInfo root, Selector sel) {
+        if (!sel.words() || sel.within != null || isProtectedNode(root)) return null;
+        Past past = past(root, sel.ofControls(), false, false, PAST_EDGE_FIND_MS);
+        return past == null ? null : "This is plain text. A control that fits is further " + past.dir
+                + ", off the screen, or in a part there that is closed. If nothing happened, scroll " + past.dir
+                + " and repeat the call with \"clickable\":true.";
+    }
+
     /** The advice when no field matches a text that exactly one field shows as its hint, else null. */
     private String hintInstead(AccessibilityNodeInfo root, Selector sel) throws BridgeException {
         if (sel.text == null) return null;
@@ -6489,6 +6498,24 @@ public class PhoneAccessibilityService extends AccessibilityService {
         String locked = behindLock(root);
         if (locked != null || root == null || isProtectedNode(root)) return locked;
         if (sel.within != null && (root = onlyScroller(root, sel.within, maxMs)) == null) return null;
+        Past past = past(root, sel, exact, fields, maxMs);
+        return past == null ? null : "It is further " + past.dir + ", off the screen, or in a part there that is closed: scroll "
+                + past.dir + (past.node.isEditable() ? "." : ", with until_text to stop at it."); // which passes over fields
+    }
+
+    /** Something past the edge of what scrolls, and which way it lies. */
+    private static final class Past {
+        final AccessibilityNodeInfo node;
+        final String dir;
+
+        Past(AccessibilityNodeInfo node, String dir) {
+            this.node = node;
+            this.dir = dir;
+        }
+    }
+
+    /** The first thing sel names past the edge of something that still scrolls that way, for {@link #notSeen}; or null. */
+    private Past past(AccessibilityNodeInfo root, Selector sel, boolean exact, boolean fields, int maxMs) {
         long limit = now() + maxMs;
         ArrayDeque<AccessibilityNodeInfo> stack = new ArrayDeque<>();
         ArrayDeque<Rect> areas = new ArrayDeque<>();
@@ -6514,8 +6541,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         AccessibilityNodeInfo scroller = scrollers.get(area);
                         if (hasAnyScrollAction(scroller) && !hasAction(scroller, specificScrollAction(dir))
                                 && !hasAction(scroller, genericScrollAction(dir))) continue; // nothing more comes from there
-                        return "It is further " + dir + ", off the screen, or in a part there that is closed: scroll "
-                                + dir + (n.isEditable() ? "." : ", with until_text to stop at it."); // which passes over fields
+                        return new Past(n, dir);
                     }
                 }
                 for (int i = n.getChildCount() - 1; i >= 0; i--) {
@@ -6737,7 +6763,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
             AccessibilityNodeInfo t = targets.get(sel.index);
             return hit(t, targetsOf.get(t), exact, sel, out, label);
         }
-        if (targets.size() == 1) return hit(targets.get(0), targetsOf.get(targets.get(0)), exact, sel, out, label);
+        if (targets.size() == 1) {
+            AccessibilityNodeInfo only = targets.get(0);
+            if (out != null) out.put("hint", clickableTargets.contains(only) ? null : plainHint(root, sel));
+            return hit(only, targetsOf.get(only), exact, sel, out, label);
+        }
 
         // Of two controls in the same place a person sees and touches one.
         Set<AccessibilityNodeInfo> covered = new HashSet<>(), maybeCovered = new HashSet<>();
@@ -9141,6 +9171,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private AccessibilityNodeInfo otherField(AccessibilityNodeInfo field, AccessibilityNodeInfo had) {
         refreshCache();
         AccessibilityNodeInfo now = focusedView(field.getWindowId());
+        // Asked for the focus, a browser can name the page, or the field it has taken away, long after another one has it.
+        if (now == null || isWebContentNode(now) && (!now.isEditable() || now.equals(field) && !(Ask.refresh(field) && field.isFocused()))) {
+            now = singleFocusedField(pageOf(field.getWindowId()));
+        }
         return now != null && now.isEditable() && now.isVisibleToUser() && !now.equals(field) && !now.equals(had)
                 && isWebContentNode(now) && !isPasswordNode(now) ? now : null;
     }
@@ -9190,11 +9224,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (page == null || holds && text.length() < MIN_TAKEN) return null;
         long start = now(), left = Ask.left() - 2 * TREE_RESERVE_MS;
         while (true) {
-            AccessibilityNodeInfo other = otherField(field, had);
-            String is = other == null ? "" : normalize(realText(other));
             // A page that is busy with itself may not show itself for a moment.
             AccessibilityNodeInfo shown = pageOf(field.getWindowId());
             if (shown != null && !shown.equals(page)) return null;
+            AccessibilityNodeInfo other = otherField(field, had);
+            String is = other == null ? "" : normalize(realText(other));
             if (shown != null && other != null && is.equals(text)) return other;
             if (now() - start >= Math.min(left, wait && is.isEmpty() ? OPENS_MS : 0) || InputPauseGuard.blocked(this)) return null;
             sleep(100);
@@ -10396,6 +10430,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         final AccessibilityNodeInfo[] best = new AccessibilityNodeInfo[3];
         final long[] bestArea = new long[3];
         final Rect b = new Rect();
+        root.getBoundsInScreen(b);
+        final long third = (long) b.width() * b.height() / 3;
         look.walk(root, n -> {
             if (!n.isScrollable() || !n.isEnabled()) return true;
             Boolean v = scrollsVertically(n);
@@ -10403,6 +10439,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
             int slot = scrollActionFor(n, dir) != 0 ? 0 : hasAnyScrollAction(n) ? 2 : 1;
             n.getBoundsInScreen(b);
             long area = (long) b.width() * b.height();
+            // A box to write in is not what moves a page. A page that fits the screen does not say that it scrolls, also
+            // while the keyboard covers half of it and it does.
+            if (area < third && n.isEditable() && isWebContentNode(n)) return true;
             // On a tie the inner container wins: it is the one holding the content.
             if (area >= bestArea[slot]) {
                 bestArea[slot] = area;
@@ -11167,6 +11206,28 @@ public class PhoneAccessibilityService extends AccessibilityService {
         return pace.went();
     }
 
+    /** What to do with a node that does not say that it scrolls: a page can have boxes that do, and only a finger moves them. */
+    private String swipeHint(AccessibilityNodeInfo node, String dir) {
+        String hint = "Without node_id the largest list of the screen is scrolled.";
+        Rect b = visibleBounds(node);
+        if (b == null) return hint;
+        boolean across = dir.equals("left") || dir.equals("right"), onward = dir.equals("down") || dir.equals("right");
+        int from = across ? b.left + b.width() * 4 / 5 : b.top + b.height() * 4 / 5;
+        int to = across ? b.left + b.width() / 5 : b.top + b.height() / 5;
+        if (from - to < MIN_SWIPE_PX) return hint;
+        if (!onward) {
+            int start = to;
+            to = from;
+            from = start;
+        }
+        return hint + " If this part moves under a finger all the same, swipe in it: phone_scroll {"
+                + (across ? "\"x1\":" + from + ",\"y1\":" + b.centerY() + ",\"x2\":" + to + ",\"y2\":" + b.centerY()
+                : "\"x1\":" + b.centerX() + ",\"y1\":" + from + ",\"x2\":" + b.centerX() + ",\"y2\":" + to) + "}.";
+    }
+
+    /** A shorter swipe is hardly one. */
+    private static final int MIN_SWIPE_PX = 60;
+
     public JSONObject scroll(JSONObject p, long deadline) throws Exception {
         validateOptions(p, SCROLL_KEYS, true, "phone_scroll", null);
         boolean hasSwipe = hasValue(p, "x1") || hasValue(p, "y1") || hasValue(p, "x2") || hasValue(p, "y2");
@@ -11206,7 +11267,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             node = inNamed(targetWin, resolveNode(nodeId), true);
             if (!node.isScrollable()) {
                 throw BridgeException.notSent("not_scrollable", "node_id " + nodeId + " is not scrollable.")
-                        .withScreen();
+                        .put("hint", swipeHint(node, dir)).withScreen();
             }
         } else {
             node = list = moverOf(pickScrollable(root, dir, passed, new Look(now() + patience())), dir);

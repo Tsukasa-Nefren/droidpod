@@ -311,7 +311,7 @@ key the installed app is signed with, and publish by hand:
 ```bash
 (cd tsfunnel && CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o libtsfunnel.so .)
 cd android-app && EDITION=fold6 ./build.sh && cd build   # says so when the key is another one
-v=1.0.9   # EDITION_VERSION
+v=1.0.10   # EDITION_VERSION
 mkdir -p release && cp droidpod.apk release/droidpod-fold6-v$v.apk
 (cd release && sha256sum droidpod-fold6-v$v.apk > SHA256SUMS.txt)
 gh release create fold6-v$v -R Tsukasa-Nefren/droidpod-fold6 --latest --title "DroidPod Fold6 $v" --notes "..." release/*

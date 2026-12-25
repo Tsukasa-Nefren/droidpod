@@ -427,6 +427,11 @@ final class Selector {
         return new Selector(text, desc, hint, textRegex, resId, cls, editable, clickable, within, null);
     }
 
+    /** The same, for controls only. */
+    Selector ofControls() {
+        return new Selector(text, desc, hint, textRegex, resId, cls, editable, true, within, null);
+    }
+
     Selector withoutResId() {
         return new Selector(text, desc, hint, textRegex, null, cls, editable, clickable, within, null);
     }

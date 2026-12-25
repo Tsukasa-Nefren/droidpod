@@ -340,21 +340,25 @@ public class TypeTextTest {
     /** The service with fields that can have the focus, which Robolectric cannot tell. */
     public static final class Focused extends PhoneAccessibilityService {
         static final List<Node> fields = new ArrayList<>();
+        /** What a browser names in place of the field that has the focus; or null. */
+        static AccessibilityNodeInfo named;
 
         @Override
         public AccessibilityNodeInfo findFocus(int focus) {
+            if (named != null) return named;
             for (Node n : fields) if (n.info.isFocused()) return n.info;
             return null;
         }
     }
 
     /** A portal shows a search field that opens the real one, over the page, as soon as it gets the focus: that one gets the text. */
+    @org.robolectric.annotation.Config(shadows = InPage.class)
     @Test public void aFieldThatOnlyOpensAnotherPassesTheTextOn() throws Exception {
         a = new A11y(Focused.class);
         PhoneAccessibilityService.instance = a.service;
         rpc = new RpcDispatcher(a.service);
         for (String what : new String[] {"page", "page, late", "page, search", "page, send", "page, filled", "page, password", "next page", "app",
-                "focused before"}) {
+                "focused before"}) for (String named : what.startsWith("page") ? new String[] {"", "page", "old"} : new String[] {""}) {
             boolean web = !what.equals("app"), before = what.equals("focused before");
             Node stand = field(MAIL, 0, 60, 320, 100, ""), real = field(MAIL, 0, 0, 320, 50, "");
             List<String> entered = new ArrayList<>();
@@ -362,14 +366,17 @@ public class TypeTextTest {
                 if (web) n.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "searchBox");
                 n.info.setFocused(false);
             }
+            Focused.named = InPage.gone = null;
+            Node[] shown = {null};
             Runnable show = () -> {
-                Node page = Node.of(MAIL, web ? "android.webkit.WebView" : "android.widget.FrameLayout", 0, 0, 320, 470);
+                Node page = shown[0] = Node.of(MAIL, web ? "android.webkit.WebView" : "android.widget.FrameLayout", 0, 0, 320, 470);
                 if (web) page.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "rootWebArea");
                 a.clear().app("Portal", page.add(real, stand));
             };
             shadowOf(stand.info).setOnPerformActionListener((action, args) -> {
                 if (action == AccessibilityNodeInfo.ACTION_SET_TEXT || before) return false;
                 stand.info.setFocused(false);
+                Focused.named = named.isEmpty() ? null : named.equals("page") ? shown[0].info : stand.info;
                 if (what.equals("next page")) show.run();
                 if (what.endsWith("late")) after(1000, real::focus);
                 else real.focus();
@@ -446,15 +453,17 @@ public class TypeTextTest {
                 "submit, gone, with the text", "submit fails, gone, empty", "gone, later another with the text", "submit fails, gone, later another with the text",
                 "submit fails, gone, with the text a second later", "submit fails, stays, with the text", "submit fails",
                 "search, stays, with the text a second later", "search, stays, later another with the text", "search, stays",
-                "search, stays, chat with the text"}) {
+                "search, stays, chat with the text"}) for (String named : what.contains("with the text") ? new String[] {"", "page", "old"} : new String[] {""}) {
             Node stand = field(MAIL, 0, 60, 320, 100, ""), real = field(MAIL, 0, 0, 320, 50, "");
             List<String> entered = new ArrayList<>();
             boolean search = what.startsWith("search"), late = what.startsWith("submit") || search;
             boolean other = !what.equals("gone") && !what.equals("submit fails") && !what.equals("search, stays"), code = what.endsWith("code"), submit = !what.endsWith("no submit");
             String text = code ? "7" : "Galaxy";
+            Node page = Node.of(MAIL, "android.webkit.WebView", 0, 0, 320, 470).text("Encyclopedia");
             Runnable open = () -> {
                 if (what.equals("submit fails")) return;
                 stand.info.setFocused(false);
+                Focused.named = named.isEmpty() ? null : named.equals("page") ? page.info : stand.info;
                 if (what.contains("gone")) InPage.gone = stand.info;
                 if (what.startsWith("cleared")) stand.text("");
                 if (what.contains("later another")) {
@@ -493,9 +502,9 @@ public class TypeTextTest {
             stand.id("stand");
             real.id("real");
             InPage.gone = null;
+            Focused.named = null;
             Focused.fields.clear();
             java.util.Collections.addAll(Focused.fields, stand, real);
-            Node page = Node.of(MAIL, "android.webkit.WebView", 0, 0, 320, 470).text("Encyclopedia");
             page.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "rootWebArea");
             a.clear().app("Encyclopedia", page.add(real, stand));
             long start = SystemClock.uptimeMillis();

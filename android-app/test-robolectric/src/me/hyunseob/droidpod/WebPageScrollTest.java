@@ -986,18 +986,85 @@ public class WebPageScrollTest {
             Page p = new Page(locked ? 60 : 12);
             p.page.info.setScrollable(false);
             for (AccessibilityAction a : new ArrayList<>(p.page.info.getActionList())) p.page.info.removeAction(a);
-            ReflectionHelpers.setField(shadowOf(p.a.service), "gesturesDispatched", new ArrayList<ShadowAccessibilityService.GestureDispatch>() {
-                @Override
-                public boolean add(ShadowAccessibilityService.GestureDispatch d) {
-                    d.callback().onCompleted(d.description());
-                    return super.add(d);
-                }
-            });
+            swipesArrive(p.a);
             JSONObject r = p.scroll("{\"return_tree\":false}");
             assertEquals(r.toString(), locked, r.has("moved") && !r.getBoolean("moved"));
             assertEquals(r.toString(), !locked, r.optBoolean("reached_end"));
             assertFalse(r.toString(), r.has("screen"));
             assertEquals("gesture_swipe", r.getString("method"));
+        }
+    }
+
+    private static void swipesArrive(A11y a) {
+        ReflectionHelpers.setField(shadowOf(a.service), "gesturesDispatched", new ArrayList<ShadowAccessibilityService.GestureDispatch>() {
+            @Override
+            public boolean add(ShadowAccessibilityService.GestureDispatch d) {
+                d.callback().onCompleted(d.description());
+                return super.add(d);
+            }
+        });
+    }
+
+    /** With the keyboard open half of a short page is out of sight, and only its box with some lines of text says that it scrolls. */
+    @Test
+    public void aBoxToWriteInIsNotThePage() throws Exception {
+        for (String dir : new String[] {"up", "down"}) {
+            for (boolean whole : new boolean[] {false, true}) {
+                Page p = new Page(12);
+                p.page.info.setScrollable(false);
+                for (AccessibilityAction a : new ArrayList<>(p.page.info.getActionList())) p.page.info.removeAction(a);
+                Node box = node("android.widget.EditText", 100, whole ? 0 : 900, 1000, whole ? VIEW : 1000, "textField").edit().scroll().text("one\ntwo\nthree");
+                box.info.addAction(new AccessibilityAction(android.R.id.accessibilityActionScrollDown, null));
+                boolean[] asked = {false};
+                shadowOf(box.info).setOnPerformActionListener((action, args) -> asked[0] = true);
+                p.page.add(box);
+                swipesArrive(p.a);
+                String args = "{\"return_tree\":false,\"direction\":\"" + dir + "\"}";
+                if (whole && dir.equals("up")) {
+                    try {
+                        fail("" + p.scroll(args));
+                    } catch (BridgeException e) {
+                        assertEquals("reached_end not_sent", e.code + " " + e.outcome);
+                    }
+                    continue;
+                }
+                JSONObject r = p.scroll(args);
+                assertEquals(r.toString(), whole ? "accessibility_scroll" : "gesture_swipe", r.getString("method"));
+                assertEquals(whole, asked[0]);
+            }
+        }
+    }
+
+    @Test
+    public void whatDoesNotSayThatItScrollsIsSwiped() throws Exception {
+        Page p = new Page(30);
+        for (String[] c : new String[][] {{"down", "480,380,480,320"}, {"up", "480,320,480,380"}, {"right", "768,350,192,350"}, {"left", "192,350,768,350"}}) {
+            int id = p.a.service.find(new JSONObject("{\"text\":\"Row 3\",\"max\":1}")).getJSONArray("matches").getJSONObject(0).getInt("node_id");
+            try {
+                fail("" + p.scroll("{\"node_id\":" + id + ",\"direction\":\"" + c[0] + "\"}"));
+            } catch (BridgeException e) {
+                assertEquals("not_scrollable not_sent", e.code + " " + e.outcome);
+                String[] at = c[1].split(",");
+                String hint = e.toJson(true).getString("hint");
+                assertTrue(hint, hint.endsWith("phone_scroll {\"x1\":" + at[0] + ",\"y1\":" + at[1] + ",\"x2\":" + at[2] + ",\"y2\":" + at[3] + "}."));
+            }
+        }
+    }
+
+    /** The button of a form is under the keyboard, and the words fit the heading, too. */
+    @Test
+    public void aClickOnAHeadingTellsOfTheButtonOutOfSight() throws Exception {
+        for (int button : new int[] {5, 20, -20}) {
+            Page p = new Page(30);
+            swipesArrive(p.a);
+            Live.rows.put("Log in here", p.rows.get(2).text("Log in here"));
+            Node row = p.rows.get(Math.abs(button)).text("Log in");
+            Live.rows.put("Log in", row);
+            if (button > 0) row.click();
+            JSONObject r = p.a.service.click(new JSONObject("{\"text_regex\":\"Log in\",\"return_tree\":false}"));
+            assertEquals(r.toString(), "sent", r.getString("outcome"));
+            assertEquals(r.toString(), button == 5 ? "Log in" : "Log in here", r.getJSONObject("match").getString("text"));
+            assertEquals(r.toString(), button == 20, r.optString("hint").startsWith("This is plain text. A control that fits is further down"));
         }
     }
 }
