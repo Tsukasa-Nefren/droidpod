@@ -106,10 +106,13 @@ public class KeyboardInsertTest {
         rpc = new RpcDispatcher(a.service);
     }
 
+    /** The variation of the text that the next session names. */
+    private int kind;
+
     private void session(String text) {
         EditorInfo info = new EditorInfo();
         info.packageName = APP;
-        info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+        info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | kind;
         editor = new Editor(text);
         ReflectionHelpers.setField(a.service, "currentEditor", new ImeEditor(info,
                 () -> InputPauseGuard.beforeInput(a.service), editor));
@@ -205,6 +208,101 @@ public class KeyboardInsertTest {
         JSONObject r = type("{\"text\":\"y=x^2\"}");
         assertEquals(r.toString(), "set_text", r.optString("method"));
         assertTrue(r.toString(), r.getString("hint").contains("at_cursor:true"));
+    }
+
+    /**
+     * The box of a translator is an editor that the page has made itself: a text that is set there is gone at once, and only what
+     * the keyboard types stays. An input that is empty again has made something of the text, as a tag: it does not get it twice.
+     */
+    @Test public void anEditorThatPutsItsOwnTextBackGetsKeys() throws Exception {
+        kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+        for (String what : new String[] {"line", "parts", "tag", "chip", "deaf", "forgets", "submit"}) {
+            boolean tag = what.equals("tag"), chip = what.equals("chip"), typed = !tag && !chip, deaf = what.equals("deaf"), forgets = what.equals("forgets");
+            if (what.equals("parts")) rich("");
+            else web(tag ? "" : "\n", !tag);
+            Node page = Node.of(APP, "android.webkit.WebView", 0, 0, 320, 470);
+            page.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "rootWebArea");
+            a.clear().app("Mail", page.add(field));
+            shadowOf(field.info).setOnPerformActionListener((action, args) -> {
+                sent.add("action " + action);
+                if (chip && action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
+                    a.clear().app("Mail", page.add(Node.of(APP, "android.widget.TextView", 0, 400, 320, 440).text("Nice weather")));
+                }
+                return true;
+            });
+            editor.text = "";
+            editor.start = editor.end = 0;
+            int[] reads = {0};
+            // Its own copy can win a moment later, too.
+            editor.onRead = () -> {
+                if (forgets && !editor.steps.isEmpty() && ++reads[0] == 4) {
+                    editor.text = "";
+                    editor.start = editor.end = 0;
+                }
+            };
+            editor.onStep = () -> {
+                if (deaf) editor.text = "";
+                editor.start = editor.end = editor.text.length();
+                field.text(deaf || forgets ? "\n" : editor.text);
+            };
+            JSONObject r = type("{\"text\":\"Nice weather\"" + (what.equals("submit") ? ",\"submit\":true}" : "}"));
+            assertEquals(what + r, "sent", r.getString("outcome"));
+            assertEquals(what + r, 1, java.util.Collections.frequency(sent, "action " + AccessibilityNodeInfo.ACTION_SET_TEXT));
+            assertEquals(what + r, typed ? "ime_insert" : "set_text", r.getString("method"));
+            assertEquals(what + editor.steps, typed ? 1 : 0, java.util.Collections.frequency(editor.steps, "Nice weather"));
+            boolean in = typed && !deaf && !forgets;
+            assertEquals(what + r, in, r.getBoolean("value_matches"));
+            assertEquals(what + r, !in, r.optString("hint").contains("Look at the screen first"));
+            assertEquals(what + r, !typed, r.optString("hint").contains("at_cursor:true"));
+            if (in) assertEquals(what + r, "Nice weather", r.getString("value"));
+        }
+    }
+
+    /** Such an editor can open the keyboard's connection only for a finger, and text that is in it already stays. */
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Config(shadows = Live.class)
+    public void anEditorThatPutsItsOwnTextBackIsTouched() throws Exception {
+        for (String what : new String[] {"opens", "stays closed", "page is late", "address bar, opens", "address bar"}) {
+            boolean opens = what.endsWith("opens"), late = what.equals("page is late"), bar = what.startsWith("address bar");
+            kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+            web("\n", true);
+            Live.field = field.info;
+            shadowOf(field.info).setOnPerformActionListener((action, args) -> {
+                sent.add("action " + action);
+                return true;
+            });
+            ReflectionHelpers.setField(a.service, "currentEditor", null);
+            shadowOf(a.service).getGesturesDispatched().clear();
+            Node box = field;
+            // Without a text it looks like the empty field to the keyboard.
+            kind = InputType.TYPE_TEXT_VARIATION_URI;
+            if (bar) session("");
+            Editor address = editor;
+            kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+            JSONObject r = withTouch("type", "{\"text\":\"Nice weather\"}", new Rect(0, 0, 320, 400), () -> {
+                if (!opens && !late) return;
+                session(late ? "Nice weather" : "");
+                editor.onStep = () -> box.text(editor.text);
+                if (late) box.text(editor.text);
+            });
+            assertEquals(what + r, "sent", r.getString("outcome"));
+            if (bar) assertEquals(what, "[]", address.steps.toString());
+            assertEquals("one touch", 1, shadowOf(a.service).getGesturesDispatched().size());
+            assertTrue(r.toString(), r.getJSONObject("touched").getInt("y") < 400);
+            assertEquals(what + r, opens || late, r.getBoolean("value_matches"));
+            assertEquals(what + r, opens ? "ime_insert" : "set_text", r.getString("method"));
+            assertEquals(what + r, !opens && !late, r.optString("hint").contains("at_cursor:true"));
+            assertEquals(what, opens ? "[Nice weather]" : "[]", editor.steps.toString());
+        }
+        rich("Old words");
+        shadowOf(field.info).setOnPerformActionListener((action, args) -> true);
+        shadowOf(a.service).getGesturesDispatched().clear();
+        JSONObject r = type("{\"text\":\"Nice weather\"}");
+        assertFalse(r.toString(), r.getBoolean("value_matches"));
+        assertEquals("[]", editor.steps.toString());
+        assertEquals(r.toString(), "Old words", r.getString("value_before"));
+        assertTrue(r.toString(), r.getString("hint").contains("phone_key select_all"));
+        assertTrue(shadowOf(a.service).getGesturesDispatched().isEmpty());
     }
 
     /** Robolectric hands out copies of nodes; here the copy of a field hears of the focus when it is read anew. */

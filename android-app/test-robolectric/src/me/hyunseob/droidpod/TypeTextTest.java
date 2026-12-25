@@ -472,11 +472,13 @@ public class TypeTextTest {
                 "submit fails, gone, with the text a second later", "submit fails, stays, with the text", "submit fails",
                 "search, stays, with the text a second later", "search, stays, later another with the text", "search, stays",
                 "search, stays, chat with the text",
-                "search, gone, with the text", "search, gone, chat with the text", "search, gone"}) for (String named : what.contains("with the text") ? new String[] {"", "page", "old", "view"} : new String[] {""}) {
+                "search, gone, with the text", "search, gone, chat with the text", "search, gone",
+                "search, bare, gone, with the text", "search, bare, gone, chat with the text", "search, bare, gone", "search, bare, gone, next page with the text",
+                "search, bare, gone, next page in the same view with the text"}) for (String named : what.contains("with the text") ? new String[] {"", "page", "old", "view"} : new String[] {""}) {
             Node stand = field(MAIL, 0, 60, 320, 100, ""), real = field(MAIL, 0, 0, 320, 50, "");
             List<String> entered = new ArrayList<>();
             boolean search = what.startsWith("search"), late = what.startsWith("submit") || search;
-            boolean other = !what.equals("gone") && !what.equals("submit fails") && !what.equals("search, stays") && !what.equals("search, gone"), code = what.endsWith("code"), submit = !what.endsWith("no submit");
+            boolean other = !what.equals("gone") && !what.equals("submit fails") && !what.equals("search, stays") && !what.endsWith(", gone"), code = what.endsWith("code"), submit = !what.endsWith("no submit");
             String text = code ? "7" : "Galaxy";
             Node page = Node.of(MAIL, "android.webkit.WebView", 0, 0, 320, 470).text("Encyclopedia"), holder = Node.of(MAIL, "android.view.SurfaceView", 0, 0, 320, 470);
             Runnable open = () -> {
@@ -494,6 +496,13 @@ public class TypeTextTest {
                 }
                 if (other) real.focus();
                 if (what.contains("chat")) keyboardOf(MAIL, android.text.InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_SEND);
+                if (what.contains("same view")) page.text("Results");
+                else if (what.contains("next page")) {
+                    // The results, with what was searched for in a field of theirs.
+                    Node results = Node.of(MAIL, "android.webkit.WebView", 0, 0, 320, 470).text("Encyclopedia");
+                    results.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "rootWebArea");
+                    a.clear().app("Encyclopedia", results.add(real));
+                }
                 if (what.endsWith("with the text") || what.endsWith("same code")) real.text(text);
                 if (what.endsWith("a second later")) after(1000, () -> real.text(text));
             };
@@ -528,13 +537,13 @@ public class TypeTextTest {
             a.clear().app("Encyclopedia", page.add(real, stand));
             holder.into(a.service.getWindows().get(0));
             long start = SystemClock.uptimeMillis();
-            JSONObject r = dispatch("type", "{\"target\":{\"res_id\":\"stand\"},\"text\":\"" + text + "\",\"return_tree\":" + !what.startsWith("stays, ")
+            JSONObject r = dispatch("type", "{\"target\":{\"res_id\":\"stand\"},\"text\":\"" + text + "\",\"return_tree\":" + !(what.startsWith("stays, ") || what.contains("bare"))
                     + (submit ? ",\"submit\":true}" : "}"));
             long took = SystemClock.uptimeMillis() - start;
             for (Thread t : later) t.join(5000);
             later.clear();
             assertEquals(what + r, "sent", r.optString("outcome"));
-            boolean fails = what.startsWith("submit fails"), along = (!late || fails || search && !what.contains("chat")) && what.contains("with the text");
+            boolean fails = what.startsWith("submit fails"), along = (!late || fails || search && !what.contains("chat") && !what.contains("next page")) && what.contains("with the text");
             boolean stays = what.startsWith("stays, empty") || code;
             assertEquals(what + r, along ? search ? "[stand, real]" : "[real]" : late && !fails || stays && submit ? "[stand]" : "[]", entered.toString());
             if (submit) assertEquals(what + r, !entered.isEmpty(), r.getBoolean("submit_sent"));
@@ -553,7 +562,7 @@ public class TypeTextTest {
                 if (what.equals("submit fails")) assertTrue(what + " took " + took, took < 1500);
                 // Mostly the field has gone with the results: no other one is waited for.
                 if (what.equals("submit, gone, empty")) without = took;
-                if (what.equals("search, gone")) assertTrue(what + " took " + took + ", without a search " + without, took < without + 500);
+                if (what.startsWith("search") && what.endsWith(", gone")) assertTrue(what + " took " + took + ", without a search " + without, took < without + 500);
                 if (what.equals("submit, stays, empty") || what.equals("search, stays")) assertTrue(what + r, hint.contains("do not type it again"));
                 if (what.equals("submit, gone, empty")) assertEquals(what + r, "", hint);
                 if (!submit) assertTrue(what + " took " + took, took < 1500);

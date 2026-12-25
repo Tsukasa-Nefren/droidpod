@@ -368,7 +368,7 @@ public class SettleLatencyTest {
         pages.addCategory(Intent.CATEGORY_APP_BROWSER);
         shadowOf(TestApp.app().getPackageManager()).addIntentFilterForActivity(new ComponentName(BROWSER, BROWSER + ".Main"), pages);
         String link = "{\"url\":\"https://chat.example.com/room\"}";
-        String[] comes = {"page", "question", "file", "", "at once"};
+        String[] comes = {"page", "question", "file", "", "at once", "page, after another", "another"};
         for (String what : comes) {
             show(a, APP);
             long start = SystemClock.uptimeMillis();
@@ -376,6 +376,16 @@ public class SettleLatencyTest {
             onTick = () -> {
                 long at = SystemClock.uptimeMillis() - start;
                 if (at >= 150 && step.compareAndSet(0, 1)) showBrowser(a, what.equals("at once") ? "Firefox" : null, null);
+                if (what.endsWith("another")) {
+                    // A redirect: the first page goes before anybody has read it.
+                    if (at >= 1000 && step.compareAndSet(1, 11)) showBrowser(a, "Moved", null);
+                    if (at >= 1130 && step.compareAndSet(11, 1)) {
+                        showBrowser(a, null, null);
+                        step.set(what.startsWith("page") ? 12 : 13);
+                    }
+                    if (at >= 2500 && step.compareAndSet(12, 13)) showBrowser(a, "Welcome", null);
+                    return;
+                }
                 if (at < 2500 || !step.compareAndSet(1, 2)) return;
                 if (what.equals("page")) showBrowser(a, "Welcome", null);
                 if (what.equals("file")) showBrowser(a, null, "Invoice.pdf");
@@ -394,17 +404,18 @@ public class SettleLatencyTest {
             JSONObject r = send(rpc, "open_url", link, 15_000);
             long elapsed = SystemClock.uptimeMillis() - start;
             String tree = r.getJSONObject("screen").getString("tree"), hint = r.optString("hint");
-            String shown = what.equals("page") ? "Welcome" : what.equals("file") ? "Invoice.pdf" : what.equals("question") ? "Download file?" : what.isEmpty() ? "chat.example.com" : "Firefox";
+            String shown = what.startsWith("page") ? "Welcome" : what.equals("file") ? "Invoice.pdf" : what.equals("question") ? "Download file?" : what.isEmpty() || what.equals("another") ? "chat.example.com" : "Firefox";
             assertTrue(what + ": " + r, tree.contains(shown));
             // It cannot tell a file from bars, so it says what holds for both.
-            assertEquals(what + ": " + hint, what.equals("file") || what.isEmpty(), hint.startsWith("No web page is on the screen so far."));
-            boolean ends = what.equals("page") || what.equals("question"), once = what.equals("at once");
+            boolean none = what.equals("file") || what.isEmpty() || what.equals("another");
+            assertEquals(what + ": " + hint, none, hint.startsWith("No web page is on the screen so far."));
+            boolean ends = what.startsWith("page") || what.equals("question"), once = what.equals("at once");
             assertTrue(what + " after " + elapsed, once ? elapsed < 2500 : elapsed >= 2500 && elapsed < (ends ? 5000 : 11_000));
             if (what.equals("question")) continue;
             // Nor does a wait take a page that never comes for one without that text.
             for (int ms : new int[] {0, 300}) {
                 r = send(rpc, "wait", "{\"text\":\"Nowhere\",\"timeout_ms\":" + ms + "}", 15_000);
-                assertEquals(what + ": " + r, ms > 0 && (what.equals("file") || what.isEmpty()), r.optString("hint").startsWith("The browser shows no web page so far."));
+                assertEquals(what + ": " + r, ms > 0 && none, r.optString("hint").startsWith("The browser shows no web page so far."));
             }
         }
         onTick = null;

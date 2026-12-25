@@ -5084,11 +5084,16 @@ public class PhoneAccessibilityService extends AccessibilityService {
             if (named && windowById(id) == null) return readAgain(out, before, p);
             // In front of the named one it has a window of its own.
             if (named && opened(before, id)) return readAgain(out, before, p);
-            boolean there = root != null && (!app.equals(str(root.getPackageName())) || holdsPage(root));
+            boolean other = root != null && !app.equals(str(root.getPackageName())), there = other || root != null && holdsPage(root);
             // It can come up right after that tree was read.
             boolean read = !waited && root != null && root.getWindowId() == cap.snap.windowId;
             if (there && read && cap.page) return cap;
-            if (there || sensitiveOnScreen() != null) return readAgain(out, before, p);
+            if (there || sensitiveOnScreen() != null) {
+                cap = readAgain(out, before, p);
+                // The page can have gone again before it was read, as the first one of a redirect does.
+                if (other || !there || cap == null || cap.page || cap.blankPage || cap.screen.has("error") || cap.screen.has("hidden_protected")
+                        || !app.equals(cap.app()) || !lacksPage(named ? rootOf(id) : activeRoot(0))) return cap;
+            }
             // What the link led to is a dialog, about a download for instance.
             if (root != null && (before == null || root.getWindowId() > before.newest) && isOverItsApp(root)) {
                 return read ? cap : readAgain(out, before, p);
@@ -9185,7 +9190,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             now = focusedIn(pageOf(field.getWindowId()));
         }
         return now != null && now.isEditable() && now.isVisibleToUser() && !now.equals(field) && !now.equals(had)
-                && isWebContentNode(now) && !isPasswordNode(now) ? now : null;
+                && isWebContentNode(now) && !isPasswordNode(now) && !isInside(now, field) ? now : null;
     }
 
     /** What has the focus in a window with a web page: the field, also where Android names the view around the page, see {@link #otherField}. */
@@ -9475,6 +9480,13 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private String[] typeByKeyboard(AccessibilityNodeInfo target, AccessibilityNodeInfo holder, boolean words, ImeEditor previous,
             String text, boolean append, boolean atCursor, String replace, String shown, long deadline, long[] sentAt)
             throws BridgeException {
+        return typeByKeyboard(target, holder, words, previous, text, append, atCursor, replace, shown, deadline, sentAt, false);
+    }
+
+    /** @param webOnly not into the address bar, which has no text either while the page still says that its field has the focus */
+    private String[] typeByKeyboard(AccessibilityNodeInfo target, AccessibilityNodeInfo holder, boolean words, ImeEditor previous,
+            String text, boolean append, boolean atCursor, String replace, String shown, long deadline, long[] sentAt, boolean webOnly)
+            throws BridgeException {
         AccessibilityNodeInfo owner = holder != null ? holder : target;
         String[] around = {null, null, null};
         BridgeException why = BridgeException.notSent("ime_changed", "The keyboard is not in this field.");
@@ -9483,6 +9495,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             try {
                 useEditor(owner, previous, turn, 1000, e -> {
                     if (e.password || !(e.textEditor || atCursor)) return;
+                    if (webOnly && !e.web) throw BridgeException.notSent("ime_changed", "The keyboard is not in this field.");
                     ImeEditor.Check check = editorCheck(e, target, holder, deadline);
                     sentAt[0] = now();
                     around[0] = words && replace == null ? e.typeAtCursor(text, append || atCursor, append, shown, check)
@@ -9503,6 +9516,50 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
         if (around[0] != null) return around;
         throw keyboardOnly(target, append, atCursor, replace, why);
+    }
+
+    /**
+     * Whether the field of a web page, which was empty and got a text by ACTION_SET_TEXT, is one that the page has made itself, no
+     * input and no textarea, and is as empty as before. Such an editor, as that of a translator or a chat, keeps its own copy of
+     * the text and puts back what it knows: only what the keyboard types gets through to it.
+     */
+    private static boolean putsBack(AccessibilityNodeInfo field, String value) {
+        return value != null && EditorText.blank(value) && (!value.isEmpty() || field.getChildCount() > 0);
+    }
+
+    /** Whether the page shows text outside of field: it can have made a tag of it, as of an address in a mail, and emptied the field. */
+    private boolean showsBeside(AccessibilityNodeInfo field, String text) {
+        String tag = normalize(text).replaceAll("[\\s,;]+$", "");
+        boolean[] there = {false};
+        if (!tag.isEmpty()) walk(pageOf(field.getWindowId()), n -> {
+            if (n.equals(field)) return true;
+            there[0] = n.isVisibleToUser() && !isPasswordNode(n) && normalize(str(n.getText())).equals(tag) && !isInside(n, field);
+            return !there[0];
+        }, now() + 1000);
+        return there[0];
+    }
+
+    /**
+     * Types text with the keyboard into the empty target, see {@link #putsBack}. Some of these editors open the keyboard's connection
+     * only for a finger: then the field is touched first. Null when the text did not go in.
+     */
+    private String[] typeKeys(AccessibilityNodeInfo target, ImeEditor previous, String text, String shown, SettleMode settleMode,
+            long deadline, long[] sentAt, JSONObject touched) throws Exception {
+        if (sameAppBeside(target)) return null;
+        for (int tries = 0; tries < 2; tries++) {
+            try {
+                ImeEditor e = editorFor(target, previous, 0);
+                if (tries > 0 || e == null || !e.web) {
+                    if (touched.length() > 0) return null;
+                    touchIn(target, target, settleMode, touched);
+                }
+                return typeByKeyboard(target, null, false, previous, text, false, true, null, shown, deadline, sentAt, true);
+            } catch (BridgeException ex) {
+                // The text that was set went out: what stops the keys now, such as a pause, is for the next call to say.
+                if (!BridgeException.NOT_SENT.equals(ex.outcome)) throw ex;
+            }
+        }
+        return null;
     }
 
     /** Whether nothing of a web page's field can be seen: it is cut off to nothing, or lies outside of what shows. */
@@ -9579,7 +9636,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
      */
     private void touchHidden(AccessibilityNodeInfo field, SettleMode settleMode, boolean[] scrolled, JSONObject touched) throws Exception {
         AccessibilityNodeInfo place = shownPlaceOf(field, scrolled);
-        if (place == null) return;
+        if (place != null) touchIn(place, field, settleMode, touched);
+    }
+
+    /** Touches place, where a person touches to write into field, and waits a little for the focus and the keyboard's connection. */
+    private void touchIn(AccessibilityNodeInfo place, AccessibilityNodeInfo field, SettleMode settleMode, JSONObject touched) throws Exception {
         Rect b = visibleBounds(place);
         BridgeException covered = null;
         for (int i = 0; b != null && i < 3; i++) {
@@ -10034,7 +10095,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             String value = null, last = null;
             boolean gone = false;
             // All that Android shows of a long text is right, but it does not show the end.
-            boolean endUnseen = false, arrived = false, inTree = true;
+            boolean endUnseen = false, arrived = false, inTree = true, keys = false;
             int fields = 0, missed = 0;
             // Whether the keyboard's new text makes a difference that can be seen. Spaces do not count in that.
             boolean seen = replace != null ? !EditorText.same(replace, text) : !EditorText.blank(text);
@@ -10070,6 +10131,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         inTree = EditorText.shows(value, around[0], seen ? valueBefore : null);
                         boolean still = value.equals(last);
                         last = value;
+                        // Such an editor can throw away what the keyboard has typed, too.
+                        if (keys && EditorText.blank(value)) arrived = false;
                         arrived = arrived || inTree || (active != null && active.shows(around[0], seen ? around[1] : null));
                         boolean told = seen || (replace == null && text.isEmpty());
                         matches = arrived && told;
@@ -10081,7 +10144,19 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         }
                     }
                 }
-                if (matches || endUnseen || fields > 0 || now() >= end) break;
+                if (matches || endUnseen || fields > 0) break;
+                if (now() >= end) {
+                    if (keys || around != null || !inWeb || drawn || password || place != null || !seen || !EditorText.blank(valueBefore)
+                            || !target.isFocused() || !putsBack(target, value) || showsBeside(target, text)) break;
+                    keys = true;
+                    around = typeKeys(target, previous, text, value, settleMode, deadline, sentAt, touched);
+                    if (touched.length() > 0) out.put("touched", touched);
+                    // A page that is only slow can have the text by now.
+                    if (around == null) continue;
+                    at = sentAt[0];
+                    out.put("method", "ime_insert");
+                    end = now() + 1000;
+                }
                 sleep(50);
             }
             if (around == null && !password && !gone && beside != null && isNumberWith(beside, normalize(value), expected)) matches = true;
@@ -10122,6 +10197,15 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     }
                 }
             }
+            if (!gone && !password && !matches && !endUnseen && fields == 0 && seen && EditorText.blank(value) && !out.has("hint")) {
+                out.put("hint", "The field shows nothing of the text. Look at the screen first: the page can have taken it already, as a tag or a code."
+                        + (around != null ? "" : " If it is nowhere, click the field so that the keyboard opens, then call with at_cursor:true.")
+                        + " Some fields take only numbers, or a date from a picker.");
+            } else if (inWeb && !gone && !password && !matches && !endUnseen && fields == 0 && around == null && place == null && !append && seen
+                    && !EditorText.blank(valueBefore) && EditorText.same(value, valueBefore) && !out.has("hint")) {
+                out.put("hint", "The page has put its own text back. To write over it, click into it, then phone_key select_all, phone_key backspace,"
+                        + " and phone_type with at_cursor:true.");
+            }
             // An ordinary field that was only out of view has its place by now.
             if (drawn && text.isEmpty() && endUnseen && !out.has("hint")) {
                 out.put("hint", "This field has no place on the screen and was empty already. What the page draws there may be left: check with"
@@ -10148,6 +10232,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo goal = along != null ? along : target;
         Callable<String> effect = null;
         String submitted = "";
+        // The page before a submit, where no tree is asked for.
+        long document = 0;
         if (submit) {
             String reason = null;
             String method = null;
@@ -10205,6 +10291,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     notePageSubmit(goal, before, p);
                     Ask.refresh(goal);
                 }
+                if (inPage && before.click == null) document = ScreenTree.loading(rootOf(goal.getWindowId()))[1];
                 String valueAtSubmit = password || isPasswordNode(goal) || (ime != null && ime.password)
                         ? "" : realText(goal);
                 submitted = normalize(valueAtSubmit);
@@ -10291,8 +10378,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     && ("focus_moved".equals(is) || "none_observed".equals(is) || "ime_hidden".equals(is))) out.put("submit_effect", is = "field_gone");
             boolean open = !out.has("hint") || text != null && out.getString("hint").startsWith(UNCHANGED);
             // The page of the results can have a field with the focus, too: that is no other one of this page.
-            boolean here = "focus_moved".equals(is) || "field_gone".equals(is) && before.click != null && cap != null && cap.tree != null
-                    && !cap.tree.loads && isSameDocument(cap, before.click);
+            boolean here = "focus_moved".equals(is) || "field_gone".equals(is) && (cap == null || cap.tree == null
+                    ? document != 0 && document == ScreenTree.loading(rootOf(goal.getWindowId()))[1]
+                    : before.click != null && !cap.tree.loads && isSameDocument(cap, before.click));
             // A page can take the Enter and forget it while it opens its real field. To search twice does no harm.
             if (text != null && here && "search".equals(out.optString("ime_action")) && !out.has("error_code")
                     && (cap != null && cap.tree != null ? !cap.tree.loads : ScreenTree.loading(rootOf(goal.getWindowId()))[0] == 0)) {

@@ -1150,6 +1150,10 @@ the answer of a `phone_update` whose access ended while it asked GitHub.
   the same place (`promoted_to_parent`). Where something else lies over it, the call is refused (`obscured`) and nothing else is tried, since such a
   page may take no touch any more after a focus by an action. The page keeps the text to itself, so `value_matches` is `null`, `submit` does not run
   (`value_unverified`), and a `hint` asks for a look. An empty `text` removes nothing there: click, then `phone_key` `select_all` and `backspace`.
+  Some pages make their editor themselves (the box of a translator, the message field of a chat) and put back what was in
+  it when a text is set. An empty one then gets the text from the keyboard (`method: "ime_insert"`), after a touch
+  (`touched`) where only a finger opens the keyboard for it. One that holds text stays as it is, `value_matches` is
+  `false`, and the `hint` says how to write over it.
   A page with one box per digit moves the rest of a login code on to the next boxes. When all fields from the
   named one to the end of its row hold exactly the text together, `value_matches` is `true`, `value` is all of it
   and `value_in_fields` the number of fields. `submit` does not run then (`submit_reason: "value_in_fields"`):
