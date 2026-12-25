@@ -357,8 +357,8 @@ public class TypeTextTest {
         a = new A11y(Focused.class);
         PhoneAccessibilityService.instance = a.service;
         rpc = new RpcDispatcher(a.service);
-        for (String what : new String[] {"page", "page, late", "page, search", "page, send", "page, filled", "page, password", "next page", "app",
-                "focused before"}) for (String named : what.startsWith("page") ? new String[] {"", "page", "old"} : new String[] {""}) {
+        for (String what : new String[] {"page", "page, late", "page, busy", "page, search", "page, late search", "page, send", "page, filled", "page, password", "next page", "app",
+                "focused before"}) for (String named : what.startsWith("page") || what.startsWith("focused") ? new String[] {"", "page", "old", "view"} : new String[] {""}) {
             boolean web = !what.equals("app"), before = what.equals("focused before");
             Node stand = field(MAIL, 0, 60, 320, 100, ""), real = field(MAIL, 0, 0, 320, 50, "");
             List<String> entered = new ArrayList<>();
@@ -367,21 +367,30 @@ public class TypeTextTest {
                 n.info.setFocused(false);
             }
             Focused.named = InPage.gone = null;
+            InPage.missing = 0;
+            java.util.concurrent.atomic.AtomicReference<Runnable> late = new java.util.concurrent.atomic.AtomicReference<>();
             Node[] shown = {null};
+            // What Android answers for a browser that does not know the question itself: the view with the page.
+            Node holder = Node.of(MAIL, "android.view.SurfaceView", 0, 0, 320, 470);
             Runnable show = () -> {
                 Node page = shown[0] = Node.of(MAIL, web ? "android.webkit.WebView" : "android.widget.FrameLayout", 0, 0, 320, 470);
                 if (web) page.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "rootWebArea");
                 a.clear().app("Portal", page.add(real, stand));
+                holder.into(a.service.getWindows().get(0));
             };
             shadowOf(stand.info).setOnPerformActionListener((action, args) -> {
                 if (action == AccessibilityNodeInfo.ACTION_SET_TEXT || before) return false;
                 stand.info.setFocused(false);
-                Focused.named = named.isEmpty() ? null : named.equals("page") ? shown[0].info : stand.info;
+                Focused.named = named.isEmpty() ? null : named.equals("page") ? shown[0].info : named.equals("old") ? stand.info : holder.info;
                 if (what.equals("next page")) show.run();
                 if (what.endsWith("late")) after(1000, real::focus);
                 else real.focus();
                 boolean send = what.endsWith("send");
-                if (send || what.endsWith("search")) {
+                if (what.endsWith("late search")) {
+                    // The keyboard is at the first field for a moment longer.
+                    keyboardOf(MAIL, android.text.InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_GO);
+                    late.set(() -> keyboardOf(MAIL, android.text.InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_SEARCH));
+                } else if (send || what.endsWith("search")) {
                     keyboardOf(MAIL, android.text.InputType.TYPE_CLASS_TEXT, send ? EditorInfo.IME_ACTION_SEND : EditorInfo.IME_ACTION_SEARCH);
                 }
                 return true;
@@ -390,6 +399,8 @@ public class TypeTextTest {
             shadowOf(real.info).setOnPerformActionListener((action, args) -> {
                 if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
                     real.text(args.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE).toString());
+                    if (late.get() != null) after(400, late.get());
+                    if (what.endsWith("busy")) InPage.missing = 2;
                 } else entered.add("" + action);
                 return true;
             });
@@ -401,6 +412,10 @@ public class TypeTextTest {
             Focused.fields.clear();
             java.util.Collections.addAll(Focused.fields, stand, real);
             show.run();
+            if (before) {
+                keyboardOf(MAIL, android.text.InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_SEARCH);
+                Focused.named = named.isEmpty() ? null : named.equals("page") ? shown[0].info : named.equals("old") ? real.info : holder.info;
+            }
             JSONObject r = dispatch("type", "{\"target\":{\"res_id\":\"stand\"},\"text\":\"x\",\"submit\":true}");
             for (Thread t : later) t.join(5000);
             later.clear();
@@ -424,13 +439,15 @@ public class TypeTextTest {
     @org.robolectric.annotation.Implements(AccessibilityNodeInfo.class)
     public static class InPage extends org.robolectric.shadows.ShadowAccessibilityNodeInfo {
         static AccessibilityNodeInfo gone;
+        /** How often no field is there for a moment. */
+        static int missing;
         @org.robolectric.annotation.RealObject private AccessibilityNodeInfo copy;
 
         @org.robolectric.annotation.Implementation
         protected boolean refresh() {
             for (Node n : Focused.fields) {
                 if (copy == n.info || !n.info.getViewIdResourceName().equals(copy.getViewIdResourceName())) continue;
-                if (n.info == gone) return false;
+                if (n.info == gone || missing > 0 && missing-- > 0) return false;
                 copy.setText(n.info.getText());
                 copy.setFocused(n.info.isFocused());
             }
@@ -448,22 +465,24 @@ public class TypeTextTest {
         a = new A11y(Focused.class);
         PhoneAccessibilityService.instance = a.service;
         rpc = new RpcDispatcher(a.service);
+        long without = 0;
         for (String what : new String[] {"gone, with the text", "stays, with the text", "gone, with the text a second later", "gone, empty", "cleared, empty",
                 "gone", "stays, empty, no submit", "stays, empty, code", "stays, same code", "submit, gone, empty", "submit, stays, empty",
                 "submit, gone, with the text", "submit fails, gone, empty", "gone, later another with the text", "submit fails, gone, later another with the text",
                 "submit fails, gone, with the text a second later", "submit fails, stays, with the text", "submit fails",
                 "search, stays, with the text a second later", "search, stays, later another with the text", "search, stays",
-                "search, stays, chat with the text"}) for (String named : what.contains("with the text") ? new String[] {"", "page", "old"} : new String[] {""}) {
+                "search, stays, chat with the text",
+                "search, gone, with the text", "search, gone, chat with the text", "search, gone"}) for (String named : what.contains("with the text") ? new String[] {"", "page", "old", "view"} : new String[] {""}) {
             Node stand = field(MAIL, 0, 60, 320, 100, ""), real = field(MAIL, 0, 0, 320, 50, "");
             List<String> entered = new ArrayList<>();
             boolean search = what.startsWith("search"), late = what.startsWith("submit") || search;
-            boolean other = !what.equals("gone") && !what.equals("submit fails") && !what.equals("search, stays"), code = what.endsWith("code"), submit = !what.endsWith("no submit");
+            boolean other = !what.equals("gone") && !what.equals("submit fails") && !what.equals("search, stays") && !what.equals("search, gone"), code = what.endsWith("code"), submit = !what.endsWith("no submit");
             String text = code ? "7" : "Galaxy";
-            Node page = Node.of(MAIL, "android.webkit.WebView", 0, 0, 320, 470).text("Encyclopedia");
+            Node page = Node.of(MAIL, "android.webkit.WebView", 0, 0, 320, 470).text("Encyclopedia"), holder = Node.of(MAIL, "android.view.SurfaceView", 0, 0, 320, 470);
             Runnable open = () -> {
                 if (what.equals("submit fails")) return;
                 stand.info.setFocused(false);
-                Focused.named = named.isEmpty() ? null : named.equals("page") ? page.info : stand.info;
+                Focused.named = named.isEmpty() ? null : named.equals("page") ? page.info : named.equals("old") ? stand.info : holder.info;
                 if (what.contains("gone")) InPage.gone = stand.info;
                 if (what.startsWith("cleared")) stand.text("");
                 if (what.contains("later another")) {
@@ -507,6 +526,7 @@ public class TypeTextTest {
             java.util.Collections.addAll(Focused.fields, stand, real);
             page.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "rootWebArea");
             a.clear().app("Encyclopedia", page.add(real, stand));
+            holder.into(a.service.getWindows().get(0));
             long start = SystemClock.uptimeMillis();
             JSONObject r = dispatch("type", "{\"target\":{\"res_id\":\"stand\"},\"text\":\"" + text + "\",\"return_tree\":" + !what.startsWith("stays, ")
                     + (submit ? ",\"submit\":true}" : "}"));
@@ -531,6 +551,9 @@ public class TypeTextTest {
                 assertEquals(what + r, what.equals("submit, gone, with the text") || what.contains("chat"), hint.contains("has the cursor and your text now"));
                 if (fails) assertEquals(what + r, "ime_action_failed", r.getString("submit_reason"));
                 if (what.equals("submit fails")) assertTrue(what + " took " + took, took < 1500);
+                // Mostly the field has gone with the results: no other one is waited for.
+                if (what.equals("submit, gone, empty")) without = took;
+                if (what.equals("search, gone")) assertTrue(what + " took " + took + ", without a search " + without, took < without + 500);
                 if (what.equals("submit, stays, empty") || what.equals("search, stays")) assertTrue(what + r, hint.contains("do not type it again"));
                 if (what.equals("submit, gone, empty")) assertEquals(what + r, "", hint);
                 if (!submit) assertTrue(what + " took " + took, took < 1500);

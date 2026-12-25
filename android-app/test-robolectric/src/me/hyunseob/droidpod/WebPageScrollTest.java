@@ -1051,12 +1051,56 @@ public class WebPageScrollTest {
         }
     }
 
+    /** The keyboard is over the lower part of a map: the finger stays above it. Where hardly any is left, nothing is said of a finger. */
+    @Test
+    public void aSwipeStaysOffTheKeyboard() throws Exception {
+        for (int top : new int[] {300, 150}) {
+            Page p = new Page(30);
+            Node map = node("android.view.View", 0, 100, 900, 460, "map").text("The map");
+            Live.rows.put("The map", map);
+            p.page.add(map);
+            p.root.into(p.a.service.getWindows().get(0));
+            p.a.window(AccessibilityWindowInfo.TYPE_INPUT_METHOD, "Keyboard", new Rect(0, top, 1000, 2000), node("android.widget.FrameLayout", 0, top, 1000, 2000, null));
+            int id = p.a.service.find(new JSONObject("{\"text\":\"The map\",\"max\":1}")).getJSONArray("matches").getJSONObject(0).getInt("node_id");
+            try {
+                fail("" + p.scroll("{\"node_id\":" + id + "}"));
+            } catch (BridgeException e) {
+                assertEquals("" + e.toJson(true), "not_scrollable not_sent", e.code + " " + e.outcome);
+                String hint = e.toJson(true).getString("hint");
+                assertEquals(hint, top == 300, hint.contains("x1"));
+                if (top == 300) assertTrue(hint, hint.contains("\"y1\":260,") && hint.contains("\"y2\":140}"));
+            }
+        }
+    }
+
+    /** While one window goes and the next one comes there is none to look at. */
+    @Test
+    public void aScrollWithoutAWindowIsNoError() throws Exception {
+        Page p = new Page(30);
+        swipesArrive(p.a);
+        p.a.clear();
+        try {
+            JSONObject r = p.scroll("{\"return_tree\":false}");
+            assertEquals(r.toString(), "gesture_swipe", r.getString("method"));
+        } catch (BridgeException e) {
+            assertEquals(e.code, BridgeException.NOT_SENT, e.outcome);
+        }
+    }
+
     /** The button of a form is under the keyboard, and the words fit the heading, too. */
     @Test
     public void aClickOnAHeadingTellsOfTheButtonOutOfSight() throws Exception {
-        for (int button : new int[] {5, 20, -20}) {
+        // 21 and 22: a page that fits the screen, with the keyboard over half of it and without.
+        for (int button : new int[] {5, 20, -20, 21, 22}) {
             Page p = new Page(30);
             swipesArrive(p.a);
+            if (button > 20) {
+                p.page.info.setScrollable(false);
+                for (AccessibilityAction a : new ArrayList<>(p.page.info.getActionList())) p.page.info.removeAction(a);
+                p.root.into(p.a.service.getWindows().get(0));
+            }
+            if (button == 21) p.a.window(AccessibilityWindowInfo.TYPE_INPUT_METHOD, "Keyboard", new Rect(0, VIEW, 1000, 2000),
+                    node("android.widget.FrameLayout", 0, VIEW, 1000, 2000, null));
             Live.rows.put("Log in here", p.rows.get(2).text("Log in here"));
             Node row = p.rows.get(Math.abs(button)).text("Log in");
             Live.rows.put("Log in", row);
@@ -1064,7 +1108,7 @@ public class WebPageScrollTest {
             JSONObject r = p.a.service.click(new JSONObject("{\"text_regex\":\"Log in\",\"return_tree\":false}"));
             assertEquals(r.toString(), "sent", r.getString("outcome"));
             assertEquals(r.toString(), button == 5 ? "Log in" : "Log in here", r.getJSONObject("match").getString("text"));
-            assertEquals(r.toString(), button == 20, r.optString("hint").startsWith("This is plain text. A control that fits is further down"));
+            assertEquals(button + r.toString(), button == 20 || button == 21, r.optString("hint").startsWith("This is plain text. A control that fits is further down"));
         }
     }
 }

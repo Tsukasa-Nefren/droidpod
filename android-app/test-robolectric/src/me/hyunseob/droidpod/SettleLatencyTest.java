@@ -2068,6 +2068,12 @@ public class SettleLatencyTest {
     @Test
     public void theNextLookMakesUpForTheWaitThatATapLeftOut() throws Exception {
         String direct = "\"_direct\":true", none = ",\"settle\":\"none\"", fast = ",\"settle\":\"fast\"";
+        // The first picture of all takes half a second longer here.
+        for (int i = 0; i < 2; i++) {
+            plan(300, false);
+            ask("a", "click", AT + BARE);
+            ask("a", "screenshot", "");
+        }
         for (String settle : new String[] {"", ",\"settle\":\"normal\"", fast}) {
             plan(300, false);
             ask("a", "click", AT + BARE + settle);

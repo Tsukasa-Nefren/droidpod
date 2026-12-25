@@ -1500,6 +1500,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
             if (p.optBoolean("long_click") && (tree || picture)) awaitMenu(before, actionAt);
         }
         tellUnchanged(out, before, finishAction(out, before, actionAt, p, settle), p);
+        // What the page does comes first.
+        if (before.plain != null && (!out.has("hint") || out.getString("hint").startsWith(UNCHANGED))) out.put("hint", before.plain);
         if (mode != SettleMode.NONE && !p.optBoolean("return_tree", true) && !Boolean.TRUE.equals(p.opt("return_screenshot"))) {
             int window = hasWindowParam(p) ? before.windowId : target != null ? target.getWindowId() : -1;
             boolean tap = TAPS.contains(out.optString("method")) && !p.optBoolean("long_click");
@@ -3581,6 +3583,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         private long own;
         /** The click that this is from before, when it goes to a web page and is waited for, see {@link #awaitEffect}; else null. */
         private PageClick click;
+        /** What {@link #plainHint} says of the target of a click; or null. */
+        private String plain;
 
         boolean sameWindow(Snapshot o) {
             return windowId == o.windowId && eq(title, o.title) && eq(rootPkg, o.rootPkg);
@@ -6520,6 +6524,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         ArrayDeque<AccessibilityNodeInfo> stack = new ArrayDeque<>();
         ArrayDeque<Rect> areas = new ArrayDeque<>();
         Map<Rect, AccessibilityNodeInfo> scrollers = new java.util.IdentityHashMap<>();
+        // A page that fits the screen does not say that it scrolls, but it does while the keyboard covers half of it.
+        boolean keyboard = imeBounds(windowsSafe()) != null;
         stack.push(root);
         areas.push(new Rect());
         Rect b = new Rect();
@@ -6529,7 +6535,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 AccessibilityNodeInfo n = stack.pop();
                 Rect area = areas.pop();
                 if (n == root || n.isVisibleToUser()) {
-                    if (n.isScrollable()) {
+                    if (n.isScrollable() || keyboard && isOuterPage(n)) {
                         n.getBoundsInScreen(area = new Rect());
                         scrollers.put(area, n);
                     }
@@ -8249,6 +8255,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo target = look.call();
         if (settleMode != SettleMode.NONE && settleRushed(target)) target = look.call();
         target = whenEnabled(target, "The target", look);
+        before.plain = (String) out.remove("hint");
         if (scrolled[0]) out.put("scrolled_into_view", true);
         if (targetWin == null) before.watch = watch(target.getWindowId());
         // The click action would give it the focus, but not the keyboard's connection.
@@ -9171,12 +9178,31 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private AccessibilityNodeInfo otherField(AccessibilityNodeInfo field, AccessibilityNodeInfo had) {
         refreshCache();
         AccessibilityNodeInfo now = focusedView(field.getWindowId());
-        // Asked for the focus, a browser can name the page, or the field it has taken away, long after another one has it.
-        if (now == null || isWebContentNode(now) && (!now.isEditable() || now.equals(field) && !(Ask.refresh(field) && field.isFocused()))) {
-            now = singleFocusedField(pageOf(field.getWindowId()));
+        // Until the spring of 2026 Chromium did not know the question: Android names the view that holds the page then. An
+        // editable one is the address bar.
+        if (now == null || !now.isEditable() || now.equals(field)) {
+            if (Ask.refresh(field) && field.isFocused()) return null;
+            now = focusedIn(pageOf(field.getWindowId()));
         }
         return now != null && now.isEditable() && now.isVisibleToUser() && !now.equals(field) && !now.equals(had)
                 && isWebContentNode(now) && !isPasswordNode(now) ? now : null;
+    }
+
+    /** What has the focus in a window with a web page: the field, also where Android names the view around the page, see {@link #otherField}. */
+    private AccessibilityNodeInfo focusedField(int windowId) {
+        AccessibilityNodeInfo now = focusedView(windowId);
+        // Without an editor no field has the focus, and a long page takes a while to look through.
+        return now != null && now.isEditable() || Build.VERSION.SDK_INT >= 33 && currentEditor == null ? now : focusedIn(pageOf(windowId));
+    }
+
+    /** The field of a web page that says itself that it has the focus, which only one can; or null. */
+    private static AccessibilityNodeInfo focusedIn(AccessibilityNodeInfo page) {
+        AccessibilityNodeInfo[] found = {null};
+        walk(page, n -> {
+            if (n.isEditable() && n.isFocused() && n.isVisibleToUser()) found[0] = n;
+            return found[0] == null;
+        });
+        return found[0];
     }
 
     /** The boxes of a code or a date can hold the same by chance. */
@@ -9258,7 +9284,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
             AccessibilityNodeInfo page, AccessibilityNodeInfo had, String submitted, boolean again) throws Exception {
         boolean gone = !Ask.refresh(field);
         if (submitted.isEmpty() || !gone && field.isFocused()) return null;
-        AccessibilityNodeInfo other = takenAlong(field, page, !gone, true, had, submitted);
+        // A field goes with the results of its search as well: then nothing is waited for.
+        AccessibilityNodeInfo other = takenAlong(field, page, !gone, !gone || !again, had, submitted);
         if (other == null) return null;
         JSONObject alone = withoutField(p);
         for (String key : new String[] {"text", "append", "replace"}) alone.remove(key);
@@ -9721,7 +9748,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo found;
         if (instead != null) {
             found = instead.field;
-            if (!Ask.refresh(found) || !found.isFocused() || !normalize(realText(found)).equals(instead.text)) {
+            if (!waitFocused(found, 300) || !normalize(realText(found)).equals(instead.text)) {
                 throw BridgeException.notSent("field_changed", "The page opened another field, which has changed since.")
                         .put("hint", "Read the screen before you go on.").withScreen();
             }
@@ -9842,13 +9869,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
         // A focus action can finish before onStartInput arrives for the new field.
         // Never use the previous field's session, even within the same package.
         ImeEditor previous = target.isFocused() || holder != null ? null : currentEditor;
+        // Before any touch, which can open the field that the text belongs in.
+        AccessibilityNodeInfo focusedBefore = !target.isFocused() && isWebContentNode(target) ? focusedField(target.getWindowId()) : null;
         if (Build.VERSION.SDK_INT >= 33 && holder == null && !atCursor && replace == null
                 && (!target.isFocused() || editorFor(target, null, 0) == null)) touchHidden(target, settleMode, scrolled, touched);
         if (scrolled[0]) out.put("scrolled_into_view", true);
         if (touched.length() > 0) out.put("touched", touched);
         Rect stood = new Rect();
         target.getBoundsInScreen(stood);
-        AccessibilityNodeInfo focusedBefore = !target.isFocused() && isWebContentNode(target) ? focusedView(target.getWindowId()) : null;
         AccessibilityNodeInfo page = text != null && isWebContentNode(target) ? pageOf(target.getWindowId()) : null;
         if (!target.isFocused() && holder == null) {
             // One UI makes a field of the number in a wheel when it is clicked. The focus alone leaves the wheel as it is
@@ -10007,14 +10035,17 @@ public class PhoneAccessibilityService extends AccessibilityService {
             boolean gone = false;
             // All that Android shows of a long text is right, but it does not show the end.
             boolean endUnseen = false, arrived = false, inTree = true;
-            int fields = 0;
+            int fields = 0, missed = 0;
             // Whether the keyboard's new text makes a difference that can be seen. Spaces do not count in that.
             boolean seen = replace != null ? !EditorText.same(replace, text) : !EditorText.blank(text);
             long end = now() + (around != null ? 1000 : 500);
             while (true) {
-                if (!Ask.refresh(target)) {
-                    gone = true;
-                    break;
+                gone = !Ask.refresh(target);
+                if (gone) {
+                    // A page can have nothing to show for a moment while the keyboard makes it smaller.
+                    if (!inWeb || ++missed > 2) break;
+                    sleep(50);
+                    continue;
                 }
                 ImeEditor active = editorFor(target, previous, 0);
                 if (password || isPasswordNode(target) || (active != null && active.password)) {
@@ -10132,7 +10163,13 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 try {
                     // Another client may have taken the keyboard since the text went in.
                     turn = !password && Build.VERSION.SDK_INT >= 33 && takeTurn();
-                    ime = useEditor(goal, previous, turn, 500, e -> { });
+                    long until = now() + 700;
+                    while (true) {
+                        ime = useEditor(goal, previous, turn, 500, e -> { });
+                        // The keyboard can be at the field that opened this one for a moment longer.
+                        if (instead == null || !instead.searches || ime != null && ime.action == EditorInfo.IME_ACTION_SEARCH || now() >= until) break;
+                        sleep(50);
+                    }
                 } catch (BridgeException ex) {
                     stopped = ex;
                 } finally {
@@ -10257,7 +10294,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             boolean here = "focus_moved".equals(is) || "field_gone".equals(is) && before.click != null && cap != null && cap.tree != null
                     && !cap.tree.loads && isSameDocument(cap, before.click);
             // A page can take the Enter and forget it while it opens its real field. To search twice does no harm.
-            if (text != null && "focus_moved".equals(is) && "search".equals(out.optString("ime_action")) && !out.has("error_code")
+            if (text != null && here && "search".equals(out.optString("ime_action")) && !out.has("error_code")
                     && (cap != null && cap.tree != null ? !cap.tree.loads : ScreenTree.loading(rootOf(goal.getWindowId()))[0] == 0)) {
                 try {
                     JSONObject done = submitInstead(p, deadline, out, goal, page, focusedBefore, submitted, true);
@@ -10425,6 +10462,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     /** @param passed gets a larger container beside the picked one that is at its end this way; or null */
     private static AccessibilityNodeInfo pickScrollable(AccessibilityNodeInfo root, final String dir,
             AccessibilityNodeInfo[] passed, Look look) {
+        if (root == null) return null;
         final boolean vertical = dir.equals("down") || dir.equals("up");
         // [0] can scroll this way, [1] offers no scroll actions at all (gesture only), [2] exhausted
         final AccessibilityNodeInfo[] best = new AccessibilityNodeInfo[3];
@@ -11209,8 +11247,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
     /** What to do with a node that does not say that it scrolls: a page can have boxes that do, and only a finger moves them. */
     private String swipeHint(AccessibilityNodeInfo node, String dir) {
         String hint = "Without node_id the largest list of the screen is scrolled.";
-        Rect b = visibleBounds(node);
+        Rect b = visibleBounds(node), keys = imeBounds(windowsSafe());
         if (b == null) return hint;
+        if (keys != null && Rect.intersects(keys, b)) b.bottom = Math.max(b.top, keys.top);
         boolean across = dir.equals("left") || dir.equals("right"), onward = dir.equals("down") || dir.equals("right");
         int from = across ? b.left + b.width() * 4 / 5 : b.top + b.height() * 4 / 5;
         int to = across ? b.left + b.width() / 5 : b.top + b.height() / 5;

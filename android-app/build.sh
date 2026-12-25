@@ -148,7 +148,7 @@ if [ -n "${EDITION:-}" ]; then
   APP_ID="me.hyunseob.droidpod.$EDITION"
   # Raise it for every release: the app offers itself the latest one of its own project when the number is higher.
   # It counts on its own, so the version it is built from is in the notes of the release.
-  EDITION_VERSION=1.0.10
+  EDITION_VERSION=1.0.11
   EDITION_REPO="Tsukasa-Nefren/droidpod-$EDITION"
   EDITION_CERT=a675668e179e6c18c82f745700972de4d0e5a36511b03052aa458454501453b1
   E="$BUILD/edition"
