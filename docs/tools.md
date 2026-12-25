@@ -439,6 +439,8 @@ windows: system com.android.systemui [0,0,1080,91] | app full id=53 com.android.
 - `phone_click`, `phone_type`, `phone_scroll`, `phone_drag`, `phone_pinch`, `phone_key`, `phone_open_app`, `phone_open_url`, `phone_share` and `phone_global_action` (except `wake` and `lock`)
   wait for the screen to settle and return the new tree with `window_changed` / `app_changed`
   (`return_tree:false` skips both unless a click requests a screenshot or an explicit `settle` is given), so there is no need to call `phone_get_tree` after them.
+  When a `submit` in a web page was sent with `return_tree:false`, the next `phone_get_tree` waits for the page that it leads to (2.5 s after the
+  submit at the most, and not when the browser loads nothing), and a `hint` says if that is still on its way.
   When the on-screen keyboard is opening they also wait for it, and for an app or a web page that shows nothing yet, up to
   2.5 s (1.2 s with `settle:"fast"`). In a browser whose page went away while the next one loads, they wait up to 5 s more (2.4 s with
   `settle:"fast"`), and a `hint` says so when that page is still missing. A page can still be loading more after that: `phone_wait` for what it should show.
@@ -1150,10 +1152,13 @@ the answer of a `phone_update` whose access ended while it asked GitHub.
   the same place (`promoted_to_parent`). Where something else lies over it, the call is refused (`obscured`) and nothing else is tried, since such a
   page may take no touch any more after a focus by an action. The page keeps the text to itself, so `value_matches` is `null`, `submit` does not run
   (`value_unverified`), and a `hint` asks for a look. An empty `text` removes nothing there: click, then `phone_key` `select_all` and `backspace`.
-  Some pages make their editor themselves (the box of a translator, the message field of a chat) and put back what was in
-  it when a text is set. An empty one then gets the text from the keyboard (`method: "ime_insert"`), after a touch
-  (`touched`) where only a finger opens the keyboard for it. One that holds text stays as it is, `value_matches` is
-  `false`, and the `hint` says how to write over it.
+  Some pages make their editor themselves (the box of a translator, the message field of a chat). Such a page hears nothing of a
+  text that is set: it shows the text and does nothing with it, or puts back what was there. On Android 13+ its editor therefore gets the
+  text from the keyboard (`method: "ime_insert"`) as from a person: what is there is selected, deleted (`value_before` has it) and typed
+  over. Where only a finger opens the keyboard for an empty one, it is touched first (`touched`). Without a keyboard's connection, or from
+  20,000 characters on, the text is set as in any other field. If something stops the call between the two steps, `outcome` is `unknown`
+  and the `error` says that the old text is deleted.
+  A field for a number, a date or a time refuses any other text; the `hint` says so.
   A page with one box per digit moves the rest of a login code on to the next boxes. When all fields from the
   named one to the end of its row hold exactly the text together, `value_matches` is `true`, `value` is all of it
   and `value_in_fields` the number of fields. `submit` does not run then (`submit_reason: "value_in_fields"`):

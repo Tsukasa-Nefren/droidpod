@@ -99,6 +99,12 @@ final class EditorText {
         return bare(a).equals(bare(b));
     }
 
+    /** Whether shown is all of text, or a good part up to its end where an editor for code shows no more. Spaces do not count. */
+    static boolean isAll(CharSequence shown, CharSequence text) {
+        String a = bare(shown), b = bare(text);
+        return a.equals(b) || a.length() >= 2 * PROOF && b.endsWith(a);
+    }
+
     /**
      * {@link #shows} for a text that may repeat itself, such as a line of dashes: it can have the new part
      * in it before that is typed.

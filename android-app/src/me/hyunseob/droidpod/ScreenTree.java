@@ -103,7 +103,7 @@ final class ScreenTree {
     static String realText(AccessibilityNodeInfo n) {
         CharSequence cs = n.getText();
         String raw = cs == null ? "" : cs.toString();
-        return raw.isEmpty() ? numberState(n) : showsHint(n, raw.trim()) ? "" : raw;
+        return raw.isEmpty() || isLabel(n, raw) ? numberState(n) : showsHint(n, raw.trim()) ? "" : raw;
     }
 
     private static final Pattern NUMBER = Pattern.compile("[-+]?[0-9.,]*[0-9]([eE][-+]?[0-9]+)?");
@@ -113,6 +113,12 @@ final class ScreenTree {
         if (Build.VERSION.SDK_INT < 30 || !n.isEditable() || isPasswordNode(n) || !TouchPoint.ofChrome(n)) return "";
         String state = str(n.getStateDescription());
         return NUMBER.matcher(state).matches() ? state : "";
+    }
+
+    /** Whether raw is the label of an empty number field of a web page, which the browser gives for its text. */
+    private static boolean isLabel(AccessibilityNodeInfo n, String raw) {
+        return !raw.isEmpty() && n.isEditable() && (n.getInputType() & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER
+                && !isPasswordNode(n) && TouchPoint.ofChrome(n) && !NUMBER.matcher(raw.trim()).matches();
     }
 
     /** One accessibility node, described once so the tree, selectors and fingerprints agree. */
@@ -195,7 +201,12 @@ final class ScreenTree {
         n.offscreen = Visibility.isOffscreen(node);
 
         String raw = str(node.getText());
-        String hint = str(node.getHintText()), number = raw.isEmpty() ? numberState(node) : "";
+        String hint = str(node.getHintText());
+        if (isLabel(node, raw)) {
+            if (hint.isEmpty()) hint = raw;
+            raw = "";
+        }
+        String number = raw.isEmpty() ? numberState(node) : "";
         if (!number.isEmpty()) raw = number;
         if (number.isEmpty() && showsHint(node, raw)) {
             n.hint = hint.isEmpty() ? raw : hint;

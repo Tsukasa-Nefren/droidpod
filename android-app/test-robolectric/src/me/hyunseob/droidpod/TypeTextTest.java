@@ -378,6 +378,8 @@ public class TypeTextTest {
                 a.clear().app("Portal", page.add(real, stand));
                 holder.into(a.service.getWindows().get(0));
             };
+            // As the browser says of every input.
+            for (Node n : new Node[] {stand, real}) n.inputType(android.text.InputType.TYPE_CLASS_TEXT);
             shadowOf(stand.info).setOnPerformActionListener((action, args) -> {
                 if (action == AccessibilityNodeInfo.ACTION_SET_TEXT || before) return false;
                 stand.info.setFocused(false);
@@ -507,7 +509,7 @@ public class TypeTextTest {
                 if (what.endsWith("a second later")) after(1000, () -> real.text(text));
             };
             for (Node n : new Node[] {stand, real}) {
-                n.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "searchBox");
+                n.inputType(android.text.InputType.TYPE_CLASS_TEXT).info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "searchBox");
                 n.info.setFocused(false);
                 n.info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER);
                 shadowOf(n.info).setOnPerformActionListener((action, args) -> {
@@ -629,7 +631,7 @@ public class TypeTextTest {
     @Test public void aNumberFieldOfAWebPageHoldsItsState() throws Exception {
         split("com.example.chat", MAIL, "", "");
         a.clear().app("Mail", rightField);
-        rightField.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "spinButton");
+        rightField.inputType(android.text.InputType.TYPE_CLASS_NUMBER).info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "spinButton");
         shadowOf(rightField.info).setOnPerformActionListener((action, args) -> {
             if (action != AccessibilityNodeInfo.ACTION_SET_TEXT) return true;
             ReflectionHelpers.callInstanceMethod(rightField.info, "setSealed", ReflectionHelpers.ClassParameter.from(boolean.class, false));
@@ -651,13 +653,36 @@ public class TypeTextTest {
         assertEquals("75", ScreenTree.describe(rightField.info).text);
         rightField.state("펼쳐짐"); // what a search field says of its list is not in it
         assertEquals("", ScreenTree.realText(rightField.info));
+        // While it is empty its label is its text to Android.
+        rightField.hint(null).state(null).text("How many");
+        n = ScreenTree.describe(rightField.info);
+        assertEquals("", n.text);
+        assertEquals("How many", n.hint);
+        assertEquals("", ScreenTree.realText(rightField.info));
+        rightField.state("75");
+        assertEquals("75", ScreenTree.describe(rightField.info).text);
+        assertEquals("75", ScreenTree.realText(rightField.info));
+    }
+
+    /** The browser refuses a word for a number and every text for a date, and says that it took it. */
+    @Test public void aFieldForANumberOrADateSaysSo() throws Exception {
+        for (int type : new int[] {android.text.InputType.TYPE_CLASS_NUMBER, android.text.InputType.TYPE_CLASS_DATETIME, android.text.InputType.TYPE_CLASS_TEXT}) {
+            split("com.example.chat", MAIL, "", "");
+            a.clear().app("Mail", rightField);
+            rightField.inputType(type).info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "textField");
+            shadowOf(rightField.info).setOnPerformActionListener((action, args) -> true);
+            JSONObject r = dispatch("type", "{\"target\":{\"editable\":true},\"text\":\"soon\"}");
+            assertFalse(r.toString(), r.getBoolean("value_matches"));
+            assertTrue(r.toString(), r.getString("hint").startsWith(type == android.text.InputType.TYPE_CLASS_NUMBER ? "This field takes only a number"
+                    : type == android.text.InputType.TYPE_CLASS_DATETIME ? "This field takes only a date" : "The field shows nothing of the text"));
+        }
     }
 
     /** Wikipedia puts another search field in the place of the first one while it loads: what was submitted there is lost. */
     @Test public void aPageThatStaysAfterTheSubmitIsSaid() throws Exception {
         for (boolean web : new boolean[] {true, false}) {
             submitScreen(false, () -> { });
-            if (web) rightField.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "searchBox");
+            if (web) rightField.inputType(android.text.InputType.TYPE_CLASS_TEXT).info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "searchBox");
             keyboardOf(MAIL);
             JSONObject r = typeAndSubmit();
             assertTrue(r.toString(), r.getBoolean("submit_sent"));
@@ -1439,7 +1464,7 @@ public class TypeTextTest {
         for (String role : new String[] {"textFieldWithComboBox", "textField"}) {
             sent.clear();
             Node field = Node.of("com.sec.android.app.sbrowser", "android.widget.EditText", 0, 300, 320, 340).edit().hint("Movie");
-            field.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", role);
+            field.inputType(android.text.InputType.TYPE_CLASS_TEXT).info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", role);
             field.info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
             a.clear().app("Page", field);
             AccessibilityWindowInfo keyboard = a.window(AccessibilityWindowInfo.TYPE_INPUT_METHOD, "Keyboard", new Rect(),

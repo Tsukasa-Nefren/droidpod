@@ -8,6 +8,7 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import org.robolectric.util.ReflectionHelpers;
 
 /** One view as another app would report it to the accessibility service; a test builds a screen out of these. */
 final class Node {
@@ -98,6 +99,7 @@ final class Node {
     }
 
     Node inputType(int type) {
+        ReflectionHelpers.callInstanceMethod(info, "setSealed", ReflectionHelpers.ClassParameter.from(boolean.class, false));
         info.setInputType(type);
         return this;
     }

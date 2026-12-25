@@ -28,6 +28,8 @@ final class ImeEditor {
      * would then replace. Leave a few frames after every step.
      */
     static final int SETTLE_MS = 150;
+    /** After this the text of a web page's editor and what Android shows of it have both had their time. */
+    private static final int LATE_MS = 200;
     /** Android waits up to 2 s for an app that is busy. */
     private static final int SLOW_MS = 1000;
 
@@ -74,6 +76,8 @@ final class ImeEditor {
     private String was = "";
     /** What came after the new text then. */
     private String behind = "";
+    /** {@link #typeOver} has deleted what was there. */
+    private boolean deleted;
 
     ImeEditor(EditorInfo info, Connection connection) {
         this(info, () -> { }, connection);
@@ -305,6 +309,110 @@ final class ImeEditor {
     }
 
     /**
+     * The same for new text. A page can draw its placeholder as text of the field, which is none to the keyboard, and Android shows
+     * a text that was just deleted for a moment longer.
+     */
+    private Spot lookBefore(String shown, Check check) throws BridgeException {
+        try {
+            return lookAt(shown, false, check);
+        } catch (BridgeException e) {
+            // Only an empty editor is told so.
+            if (!web || !e.extra.has("hint")) throw e;
+            SystemClock.sleep(LATE_MS);
+            Spot s = look(check);
+            if (s.whole && EditorText.blank(s.before + s.selected + s.after)) return s;
+            throw e;
+        }
+    }
+
+    /**
+     * Puts text in place of all that a web page's editor holds, as a person does: select all, delete, type. The page can keep its
+     * own copy of the text, and hears of no text that is set in another way.
+     *
+     * @param shown what Android shows of the field
+     * @return the new text, for {@link #shows}
+     */
+    String typeOver(String text, String shown, Check check) throws BridgeException {
+        deleted = false;
+        Spot s = lookBefore(shown, check);
+        String held = s.before + s.selected + s.after;
+        if (!s.whole) throw BridgeException.notSent("ime_text_incomplete", "This text is too long to select all of it.");
+        // An editor for code gives only the lines on screen: the next ones come up then.
+        for (int rounds = 0; !EditorText.blank(held) || rounds == 0 && held.indexOf('\ufffc') >= 0; rounds++) {
+            if (rounds == 3) throw uncertain();
+            s = deleteAll(s, held, check);
+            held = s.before + s.selected + s.after;
+        }
+        if (!text.isEmpty()) put(text);
+        if (text.indexOf('\n') >= 0) {
+            typeRest(s, text);
+            moveBehind(true, text, s.after);
+        }
+        return typed(s, text, s.after);
+    }
+
+    /** @return what is left after a moment at the most */
+    private Spot deleteAll(Spot s, String held, Check check) throws BridgeException {
+        boolean selected = false;
+        try {
+            input.check();
+            connection.selectAll();
+            for (int tries = 0; !selected && tries < 3; tries++) {
+                SystemClock.sleep(SETTLE_MS);
+                s = look(check);
+                selected = !s.selected.isEmpty() && EditorText.same(s.selected, held) && EditorText.blank(s.before + s.after);
+            }
+        } finally {
+            if (!selected) unselect(held.length());
+        }
+        if (!selected) {
+            if (EditorText.blank(held)) return s; // a picture that belongs to the empty editor
+            throw BridgeException.notSent("ime_text_incomplete", "The editor does not let all of its text be selected.");
+        }
+        press(KeyEvent.KEYCODE_DEL, 0);
+        deleted = true;
+        for (int tries = 0; tries < 5; tries++) {
+            SystemClock.sleep(SETTLE_MS);
+            s = look(check);
+            if (EditorText.blank(s.before + s.selected + s.after)) break;
+        }
+        return s;
+    }
+
+    /** Whether {@link #typeOver} has deleted a text, also when it did not come to an end. */
+    boolean deleted() {
+        return deleted;
+    }
+
+    /**
+     * Some editors of a page drop all that comes behind the first line break when they hold text already. The rest goes in line by
+     * line then, with the key that makes a new line and sends no message.
+     *
+     * @param s right before text was typed
+     */
+    private void typeRest(Spot s, String text) throws BridgeException {
+        String first = text.substring(0, text.indexOf('\n')), rest = text.substring(first.length());
+        if (!web || EditorText.blank(rest)) return;
+        try {
+            for (int looks = 0; looks < 2; looks++) {
+                SystemClock.sleep(SETTLE_MS);
+                Spot n = look(LOOK_LIMIT);
+                if (!n.whole || !n.selected.isEmpty() || !EditorText.same(n.before, s.before + first) || !EditorText.same(n.after, s.after)) return;
+            }
+        } catch (BridgeException e) {
+            return; // the caller looks whether all of it is there
+        }
+        try {
+            for (String line : rest.substring(1).split("\n", -1)) {
+                press(KeyEvent.KEYCODE_ENTER, KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON);
+                if (!line.isEmpty()) put(line);
+            }
+        } catch (BridgeException e) {
+            throw BridgeException.unknown(e.code, "Only a part of the text was typed: " + e.getMessage());
+        }
+    }
+
+    /**
      * Adds text at the end, for an editor whose text can only be read in part: nothing that is there is
      * selected or written again. The key finds the end also where only what is on screen is loaded.
      *
@@ -312,7 +420,7 @@ final class ImeEditor {
      * @return the new text and what is around it, for {@link #shows}
      */
     String addAtEnd(String text, String shown, Check check) throws BridgeException {
-        lookAt(shown, false, check);
+        lookBefore(shown, check);
         noBareEnter(text, "append_unsupported");
         pressEnd();
         Spot s;
@@ -328,6 +436,7 @@ final class ImeEditor {
         // Chromium counts a line break as one character, also where it makes a new paragraph of it: the cursor
         // is left inside the new text then, and the next key would go there.
         if (text.indexOf('\n') >= 0) {
+            typeRest(s, text);
             try {
                 pressEnd();
             } catch (BridgeException ignored) {
@@ -500,11 +609,14 @@ final class ImeEditor {
      * Enter key, and leaves the cursor inside a text with line breaks, where a second piece would go.
      */
     String insert(String text, String shown, Check check) throws BridgeException {
-        Spot s = lookAt(shown, false, check);
+        Spot s = lookBefore(shown, check);
         nothingSelected(s);
         noBareEnter(text, "at_cursor_unsupported");
         if (!text.isEmpty()) put(text);
-        if (text.indexOf('\n') >= 0) moveBehind(s.whole, text, s.after);
+        if (text.indexOf('\n') >= 0) {
+            typeRest(s, text);
+            moveBehind(s.whole, text, s.after);
+        }
         return typed(s, text, s.after);
     }
 
@@ -546,6 +658,16 @@ final class ImeEditor {
         try {
             Spot s = look(was == null || !EditorText.shows(was, around) ? 1000 : LOOK_LIMIT);
             return EditorText.shows(s.before + s.selected + s.after, around, was);
+        } catch (BridgeException e) {
+            return false;
+        }
+    }
+
+    /** Whether text is all that the editor holds, see {@link #typeOver}. */
+    boolean holds(String text) {
+        try {
+            Spot s = look(LOOK_LIMIT);
+            return EditorText.isAll(s.before + s.selected + s.after, text);
         } catch (BridgeException e) {
             return false;
         }

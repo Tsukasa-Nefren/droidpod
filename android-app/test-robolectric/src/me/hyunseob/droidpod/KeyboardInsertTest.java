@@ -53,7 +53,7 @@ public class KeyboardInsertTest {
         /** What it puts behind a text with line breaks by itself. */
         String extra = "";
         final List<String> steps = new ArrayList<>();
-        Runnable onStep = () -> { }, onSelect = () -> { }, onRead = () -> { };
+        Runnable onStep = () -> { }, onSelect = () -> { }, onRead = () -> { }, onDelete = () -> { };
 
         Editor(String text) {
             this.text = text;
@@ -91,6 +91,10 @@ public class KeyboardInsertTest {
             if (e.getKeyCode() == KeyEvent.KEYCODE_DEL) {
                 text = text.substring(0, start) + text.substring(end);
                 end = start;
+                onDelete.run();
+            } else if (e.getKeyCode() == KeyEvent.KEYCODE_ENTER && e.isShiftPressed()) {
+                text = text.substring(0, start) + "\n" + text.substring(end);
+                start = ++end;
             } else if (endKey) {
                 start = end = text.length();
             }
@@ -128,6 +132,8 @@ public class KeyboardInsertTest {
         sent.clear();
         field = Node.of(APP, "android.widget.EditText", 0, 0, 320, 400).edit().focus().text(flat(text));
         field.info.setMultiLine(multiLine);
+        // The browser says what kind an input is, and nothing of an editor that the page has made.
+        if (!multiLine) field.inputType(InputType.TYPE_CLASS_TEXT);
         field.info.getExtras().putCharSequence("AccessibilityNodeInfo.chromeRole", "textField");
         shadowOf(field.info).setOnPerformActionListener((action, args) -> {
             sent.add("action " + action);
@@ -217,7 +223,7 @@ public class KeyboardInsertTest {
     @Test public void anEditorThatPutsItsOwnTextBackGetsKeys() throws Exception {
         kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
         for (String what : new String[] {"line", "parts", "tag", "chip", "deaf", "forgets", "submit"}) {
-            boolean tag = what.equals("tag"), chip = what.equals("chip"), typed = !tag && !chip, deaf = what.equals("deaf"), forgets = what.equals("forgets");
+            boolean tag = what.equals("tag"), chip = what.equals("chip"), typed = !tag, deaf = what.equals("deaf"), forgets = what.equals("forgets");
             if (what.equals("parts")) rich("");
             else web(tag ? "" : "\n", !tag);
             Node page = Node.of(APP, "android.webkit.WebView", 0, 0, 320, 470);
@@ -225,9 +231,6 @@ public class KeyboardInsertTest {
             a.clear().app("Mail", page.add(field));
             shadowOf(field.info).setOnPerformActionListener((action, args) -> {
                 sent.add("action " + action);
-                if (chip && action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
-                    a.clear().app("Mail", page.add(Node.of(APP, "android.widget.TextView", 0, 400, 320, 440).text("Nice weather")));
-                }
                 return true;
             });
             editor.text = "";
@@ -241,16 +244,17 @@ public class KeyboardInsertTest {
                 }
             };
             editor.onStep = () -> {
-                if (deaf) editor.text = "";
+                if (deaf || chip) editor.text = "";
+                if (chip) a.clear().app("Mail", page.add(Node.of(APP, "android.widget.TextView", 0, 400, 320, 440).text("Nice weather")));
                 editor.start = editor.end = editor.text.length();
-                field.text(deaf || forgets ? "\n" : editor.text);
+                field.text(deaf || chip || forgets ? "\n" : editor.text);
             };
             JSONObject r = type("{\"text\":\"Nice weather\"" + (what.equals("submit") ? ",\"submit\":true}" : "}"));
             assertEquals(what + r, "sent", r.getString("outcome"));
-            assertEquals(what + r, 1, java.util.Collections.frequency(sent, "action " + AccessibilityNodeInfo.ACTION_SET_TEXT));
+            assertEquals(what + r, typed ? 0 : 1, java.util.Collections.frequency(sent, "action " + AccessibilityNodeInfo.ACTION_SET_TEXT));
             assertEquals(what + r, typed ? "ime_insert" : "set_text", r.getString("method"));
             assertEquals(what + editor.steps, typed ? 1 : 0, java.util.Collections.frequency(editor.steps, "Nice weather"));
-            boolean in = typed && !deaf && !forgets;
+            boolean in = typed && !deaf && !chip && !forgets;
             assertEquals(what + r, in, r.getBoolean("value_matches"));
             assertEquals(what + r, !in, r.optString("hint").contains("Look at the screen first"));
             assertEquals(what + r, !typed, r.optString("hint").contains("at_cursor:true"));
@@ -299,10 +303,65 @@ public class KeyboardInsertTest {
         shadowOf(a.service).getGesturesDispatched().clear();
         JSONObject r = type("{\"text\":\"Nice weather\"}");
         assertFalse(r.toString(), r.getBoolean("value_matches"));
-        assertEquals("[]", editor.steps.toString());
+        assertEquals("it does not let its text be selected", "[select all, select]", editor.steps.toString());
         assertEquals(r.toString(), "Old words", r.getString("value_before"));
         assertTrue(r.toString(), r.getString("hint").contains("phone_key select_all"));
         assertTrue(shadowOf(a.service).getGesturesDispatched().isEmpty());
+    }
+
+    /**
+     * The page hears nothing of a text that is set by an action: a translator goes on with the old one. So its editor gets the new
+     * text as from a person, who selects all, deletes and types.
+     */
+    @Test public void aTextThatIsThereIsTypedOver() throws Exception {
+        for (String what : new String[] {"words", "nothing", "lines", "lines, cut", "placeholder", "picture", "comes back", "paused", "closes", "swallows"}) {
+            boolean lines = what.startsWith("lines"), cut = what.endsWith("cut"), empty = what.equals("placeholder") || what.equals("picture");
+            boolean back = what.equals("comes back"), paused = what.equals("paused"), closes = what.equals("closes"), swallows = what.equals("swallows");
+            kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+            rich(empty ? "Write something" : "Old words");
+            if (empty) {
+                editor.text = what.equals("picture") ? "\ufffc" : "";
+                editor.start = editor.end = 0;
+            }
+            editor.selectsAll = !what.equals("picture");
+            editor.onDelete = () -> {
+                field.text(back ? "Old words" : "");
+                if (paused) TestApp.prefs().edit().putBoolean(Prefs.KEY_PAUSED, true).commit();
+                if (closes) ReflectionHelpers.setField(a.service, "currentEditor", null);
+            };
+            editor.onStep = () -> {
+                // Slate and others: only what comes before the first new line goes in.
+                if (cut && editor.text.contains("\n") && editor.steps.get(editor.steps.size() - 1).contains("\n")) {
+                    editor.text = editor.text.substring(0, editor.text.indexOf('\n'));
+                }
+                if (back) editor.text = "Old words";
+                if (swallows) editor.text = "New";
+                editor.start = editor.end = editor.text.length();
+                field.text(flat(editor.text));
+            };
+            String text = what.equals("nothing") ? "" : lines ? "New words\n\nand more\nto read" : "New words";
+            JSONObject r = type(new JSONObject().put("text", text).toString());
+            TestApp.prefs().edit().putBoolean(Prefs.KEY_PAUSED, false).commit();
+            String told = what + r + editor.steps;
+            assertFalse(told, sent.contains("action " + AccessibilityNodeInfo.ACTION_SET_TEXT));
+            assertEquals(told, empty ? 0 : 1, java.util.Collections.frequency(editor.steps, "" + KeyEvent.KEYCODE_DEL));
+            // Nothing that was read leaves a paused phone.
+            if (!empty) assertEquals(told, paused ? "" : "Old words", r.optString("value_before"));
+            if (paused || closes) {
+                assertEquals(told, "unknown", r.getString("outcome"));
+                if (closes) assertTrue(told, r.getString("error").startsWith("The old text is deleted"));
+                assertFalse(told, editor.steps.contains("New words"));
+                continue;
+            }
+            assertEquals(told, "sent", r.getString("outcome"));
+            assertEquals(told, "ime_insert", r.getString("method"));
+            assertEquals(told, !back && !swallows, r.getBoolean("value_matches"));
+            String hint = r.optString("hint");
+            assertEquals(told, back, hint.startsWith("The page has put its own text back."));
+            assertEquals(told, swallows, hint.startsWith("The field does not show the text as it was given"));
+            assertFalse(told, hint.contains("select_all"));
+            if (!back && !swallows) assertEquals(told, text, what.equals("picture") ? editor.text.replace("\ufffc", "") : editor.text);
+        }
     }
 
     /** Robolectric hands out copies of nodes; here the copy of a field hears of the focus when it is read anew. */
