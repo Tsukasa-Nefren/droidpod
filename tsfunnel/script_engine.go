@@ -1415,8 +1415,8 @@ const scriptPrelude = `
     opts = readFieldOptions(opts);
     var take = opts.take;
     if (take !== undefined &&
-        ['text', 'desc', 'hint', 'res_id', 'class', 'state', 'value', 'error'].indexOf(take) < 0) {
-      var bad = new Error('readField: take must be one of text, desc, hint, res_id, class, state, value, error');
+        ['text', 'desc', 'hint', 'res_id', 'class', 'state', 'checked', 'value', 'error'].indexOf(take) < 0) {
+      var bad = new Error('readField: take must be one of text, desc, hint, res_id, class, state, checked, value, error');
       bad.code = 'invalid_args'; bad.call = 'readField';
       throw bad;
     }

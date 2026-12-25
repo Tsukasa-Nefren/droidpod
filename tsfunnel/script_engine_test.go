@@ -998,7 +998,7 @@ func TestScriptFailureScreenRespectsGuards(t *testing.T) {
 func TestReadFieldRejectsUnknownTake(t *testing.T) {
 	app, b := newScriptApp(t, nil)
 	out := runTestScript(t, app, fullCaller, `return readField({text: "Total"}, {take: "content"});`, nil)
-	if out["ok"] != false || out["error_code"] != "invalid_args" || !strings.Contains(out["error"].(string), "text, desc, hint, res_id, class, state, value, error") {
+	if out["ok"] != false || out["error_code"] != "invalid_args" || !strings.Contains(out["error"].(string), "text, desc, hint, res_id, class, state, checked, value, error") {
 		t.Fatalf("script = %v", out)
 	}
 	if b.count("find") != 0 {

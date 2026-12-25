@@ -9147,32 +9147,94 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     /** The boxes of a code or a date can hold the same by chance. */
     private static final int MIN_TAKEN = 3;
+    /** How long a page may take to open another field in the place of one. */
+    private static final int OPENS_MS = 2000;
     private static final String MOVED_FIELD_HINT = "The page has opened another field, which has the cursor now. If your text is in it, submit it with"
             + " phone_type submit:true alone, without text and target. If it is empty, type there, without a target.";
     /** After a submit: what is empty by then can be for the next message, or for another part of a form. */
     private static final String TAKEN_ALONG_HINT = "The page has opened another field, which has the cursor and your text now. If the screen does not"
             + " show what the submit should lead to, submit there with phone_type submit:true alone, without text and target.";
 
+    /** The field that a page has opened in the place of the one that a call names. */
+    private static final class Instead {
+        final AccessibilityNodeInfo field;
+        /** What it held when it was found: once that or the focus is another, someone else is at work there. */
+        final String text;
+        /** Whether only a search may be submitted there: nobody named this field, or a submit went out already. */
+        final boolean searches;
+
+        Instead(AccessibilityNodeInfo field, String text, boolean searches) {
+            this.field = field;
+            this.text = text;
+            this.searches = searches;
+        }
+    }
+
+    /** The web page in a window, or null. */
+    private AccessibilityNodeInfo pageOf(int windowId) {
+        AccessibilityNodeInfo root = rootOf(windowId);
+        return root == null ? null : webPage(root);
+    }
+
     /**
      * The field that a web page has put in the place of the one just typed into, with the focus and the same text, or null. The
      * search field of a first page often opens one over the whole page, and takes the text along a moment later.
      *
+     * @param page the web page of field, see {@link #pageOf}: what another one shows is no such field
      * @param holds whether field is there still, with the text
-     * @param wait whether that moment is worth it: a form goes on to its next field by itself, too
+     * @param wait whether that moment is worth it: a form goes on to its next field by itself, too. A busy page can take half
+     *     a second for a single look.
      */
-    private AccessibilityNodeInfo takenAlong(AccessibilityNodeInfo field, boolean gone, boolean holds, boolean wait,
+    private AccessibilityNodeInfo takenAlong(AccessibilityNodeInfo field, AccessibilityNodeInfo page, boolean holds, boolean wait,
             AccessibilityNodeInfo had, String text) {
-        if (holds && text.length() < MIN_TAKEN) return null;
+        if (page == null || holds && text.length() < MIN_TAKEN) return null;
         long start = now(), left = Ask.left() - 2 * TREE_RESERVE_MS;
         while (true) {
             AccessibilityNodeInfo other = otherField(field, had);
             String is = other == null ? "" : normalize(realText(other));
-            if (other != null && is.equals(text)) return other;
-            // Without any the page has gone on, or is about to open one.
-            long most = !wait || !is.isEmpty() ? 0 : other != null ? 2000 : gone ? 500 : 0;
-            if (now() - start >= Math.min(left, most)) return null;
+            // A page that is busy with itself may not show itself for a moment.
+            AccessibilityNodeInfo shown = pageOf(field.getWindowId());
+            if (shown != null && !shown.equals(page)) return null;
+            if (shown != null && other != null && is.equals(text)) return other;
+            if (now() - start >= Math.min(left, wait && is.isEmpty() ? OPENS_MS : 0) || InputPauseGuard.blocked(this)) return null;
             sleep(100);
         }
+    }
+
+    /** The empty field that field, which took no text, opens in its place on the same page, or null: the search field of a portal often does. */
+    private Instead opensEmpty(AccessibilityNodeInfo field, AccessibilityNodeInfo page, AccessibilityNodeInfo had) {
+        if (page == null) return null;
+        long end = now() + Math.min(Ask.left() - 2 * TREE_RESERVE_MS, OPENS_MS);
+        while (true) {
+            AccessibilityNodeInfo other = otherField(field, had), shown = pageOf(field.getWindowId());
+            if (shown != null && !shown.equals(page)) return null;
+            if (shown != null && other != null) return EditorText.blank(realText(other)) ? new Instead(other, normalize(realText(other)), true) : null;
+            if (Ask.refresh(field) && field.isFocused() || now() >= end || InputPauseGuard.blocked(this)) return null;
+            sleep(100);
+        }
+    }
+
+    /**
+     * Submits out's text in the field that the page has put in the place of field, where the submit came to nothing, or returns
+     * null when there is none.
+     *
+     * @param again whether a submit went out already
+     */
+    private JSONObject submitInstead(JSONObject p, long deadline, JSONObject out, AccessibilityNodeInfo field,
+            AccessibilityNodeInfo page, AccessibilityNodeInfo had, String submitted, boolean again) throws Exception {
+        boolean gone = !Ask.refresh(field);
+        if (submitted.isEmpty() || !gone && field.isFocused()) return null;
+        AccessibilityNodeInfo other = takenAlong(field, page, !gone, true, had, submitted);
+        if (other == null) return null;
+        JSONObject alone = withoutField(p);
+        for (String key : new String[] {"text", "append", "replace"}) alone.remove(key);
+        JSONObject done = typeText(alone, deadline, new boolean[1], new JSONObject(), new Instead(other, submitted, again));
+        // What the first field got. All else is about the screen before the second submit.
+        for (Iterator<String> keys = out.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            if (key.startsWith("value") || key.equals("method") || key.equals("touched") || key.equals("scrolled_into_view")) done.put(key, out.get(key));
+        }
+        return done;
     }
 
     private static final Pattern NUMBER = Pattern.compile("[-+]?\\d+(?:[.,]\\d+)*");
@@ -9579,6 +9641,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private JSONObject typeText(JSONObject p, long deadline, boolean[] scrolled, JSONObject touched) throws Exception {
+        return typeText(p, deadline, scrolled, touched, null);
+    }
+
+    /** @param instead the field to use, for a p that names none, or null */
+    private JSONObject typeText(JSONObject p, long deadline, boolean[] scrolled, JSONObject touched, Instead instead) throws Exception {
         validateOptions(p, TYPE_KEYS, true, "phone_type", TYPE_SELECTOR_HINT_KEYS);
         SettleMode settleMode = parseSettle(p, true);
         String text = null;
@@ -9618,7 +9685,13 @@ public class PhoneAccessibilityService extends AccessibilityService {
         guardInput(false);
 
         AccessibilityNodeInfo found;
-        if (targetSel != null) {
+        if (instead != null) {
+            found = instead.field;
+            if (!Ask.refresh(found) || !found.isFocused() || !normalize(realText(found)).equals(instead.text)) {
+                throw BridgeException.notSent("field_changed", "The page opened another field, which has changed since.")
+                        .put("hint", "Read the screen before you go on.").withScreen();
+            }
+        } else if (targetSel != null) {
             found = inNamed(targetWin, resolveSelector(targetSel, false, true, p), false);
         } else if (nodeId != null) {
             found = inNamed(targetWin, resolveNode(nodeId, scrolled, targetWin), true);
@@ -9742,6 +9815,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         Rect stood = new Rect();
         target.getBoundsInScreen(stood);
         AccessibilityNodeInfo focusedBefore = !target.isFocused() && isWebContentNode(target) ? focusedView(target.getWindowId()) : null;
+        AccessibilityNodeInfo page = text != null && isWebContentNode(target) ? pageOf(target.getWindowId()) : null;
         if (!target.isFocused() && holder == null) {
             // One UI makes a field of the number in a wheel when it is clicked. The focus alone leaves the wheel as it is
             // for a while, says that it has the focus, and takes no text.
@@ -9822,6 +9896,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     recheckScreen();
                 }
             }
+            boolean focused = target.isFocused();
             boolean ok = around != null || act(target, AccessibilityNodeInfo.ACTION_SET_TEXT, args, sentAt);
             at = sentAt[0];
             long took = now() - at;
@@ -9836,6 +9911,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 if ((nodeId != null || targetSel != null) && !password && isDrawnAnew(target, stood)) {
                     return typeText(withoutField(p), deadline, scrolled, touched);
                 }
+                Instead real = (nodeId != null || targetSel != null) && inWeb && !password && !append && replace == null
+                        && EditorText.blank(valueBefore) ? opensEmpty(target, page, focusedBefore) : null;
+                if (real != null) return typeText(withoutField(p), deadline, scrolled, touched, real);
                 at = now();
                 // The keyboard follows the focus, which another client may have moved to its own app by now:
                 // fetch it back, and hold the turn until the text is written.
@@ -9943,7 +10021,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
             }
             if (around == null && !password && !gone && beside != null && isNumberWith(beside, normalize(value), expected)) matches = true;
             if (inWeb && around == null && !password && !drawn && !text.isEmpty() && fields == 0 && (gone || !target.isFocused())) {
-                along = takenAlong(target, gone, !gone && matches, submit, focusedBefore, expected);
+                along = takenAlong(target, page, !gone && matches, submit && (gone || focused || otherField(target, focusedBefore) != null),
+                        focusedBefore, expected);
                 if (along != null) {
                     gone = false;
                     matches = true;
@@ -10033,7 +10112,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 boolean real = ime != null
                         ? isRealImeAction(ime.action) && !ime.noEnter
                         : imeEnter && !goal.isMultiLine();
-                if (!real) reason = "no_ime_action";
+                if (!real || instead != null && instead.searches && (ime == null || ime.action != EditorInfo.IME_ACTION_SEARCH)) reason = "no_ime_action";
                 else if (imeEnter) method = "ime_enter";
                 else if (ime != null) method = "editor_action";
                 else reason = "no_ime_action";
@@ -10097,6 +10176,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 if (ok) Ask.result(out.put("outcome", BridgeException.SENT));
                 if (!ok) {
                     out.put("submit_reason", "ime_action_failed");
+                    if (inPage && !password && text != null) {
+                        try {
+                            JSONObject done = submitInstead(p, deadline, out, goal, page, focusedBefore, submitted, false);
+                            if (done != null) return done;
+                        } catch (BridgeException ex) {
+                            return submitNotSent(out, text, ex, SUBMIT_ALONE, before, at, p);
+                        }
+                    }
                     if (inPage && !password && otherField(goal, focusedBefore) != null) out.put("hint", MOVED_FIELD_HINT);
                     if (text == null) {
                         throw BridgeException.notSent("ime_action_failed",
@@ -10135,6 +10222,19 @@ public class PhoneAccessibilityService extends AccessibilityService {
             // The page of the results can have a field with the focus, too: that is no other one of this page.
             boolean here = "focus_moved".equals(is) || "field_gone".equals(is) && before.click != null && cap != null && cap.tree != null
                     && !cap.tree.loads && isSameDocument(cap, before.click);
+            // A page can take the Enter and forget it while it opens its real field. To search twice does no harm.
+            if (text != null && "focus_moved".equals(is) && "search".equals(out.optString("ime_action")) && !out.has("error_code")
+                    && (cap != null && cap.tree != null ? !cap.tree.loads : ScreenTree.loading(rootOf(goal.getWindowId()))[0] == 0)) {
+                try {
+                    JSONObject done = submitInstead(p, deadline, out, goal, page, focusedBefore, submitted, true);
+                    if (done != null) return done;
+                } catch (BridgeException e) {
+                    if (!BridgeException.NOT_SENT.equals(e.outcome)) {
+                        return out.put("hint", "The page has opened another field, and it is not known what came of the submit there."
+                                + " Read the screen before you do anything else, and do not submit again.");
+                    }
+                }
+            }
             AccessibilityNodeInfo other = open && here && submitted.length() >= MIN_TAKEN ? otherField(goal, focusedBefore) : null;
             if (other != null && normalize(realText(other)).equals(submitted)) {
                 out.put("hint", TAKEN_ALONG_HINT);

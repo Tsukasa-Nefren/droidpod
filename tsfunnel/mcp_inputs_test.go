@@ -367,6 +367,20 @@ func TestScriptPlainOptions(t *testing.T) {
 	}
 }
 
+func TestReadFieldSaysWhetherABoxIsTicked(t *testing.T) {
+	app, _ := newScriptApp(t, func(req bridgeRequest) any {
+		if req.Action != "find" {
+			return nil
+		}
+		return map[string]any{"count": 3, "matches": []any{map[string]any{"text": "Onion", "checked": true},
+			map[string]any{"text": "Bacon", "checked": false}, map[string]any{"text": "Total"}}}
+	})
+	out := runTestScript(t, app, fullCaller, `return JSON.stringify([0, 1, 2].map(i => readField("x", {take:"checked", index:i})));`, nil)
+	if out["result"] != `[true,false,""]` {
+		t.Fatalf("result=%v", out)
+	}
+}
+
 // Some clients expose tool descriptions and errors but no MCP resources.
 func TestInputCorrectionsWithoutResources(t *testing.T) {
 	app, bridge := newScriptApp(t, nil)

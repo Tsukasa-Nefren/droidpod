@@ -348,33 +348,68 @@ public class TypeTextTest {
         }
     }
 
-    /** A portal shows a search field that opens the real one, over the page, as soon as it gets the focus. */
-    @Test public void aFieldThatOnlyOpensAnotherSaysSo() throws Exception {
+    /** A portal shows a search field that opens the real one, over the page, as soon as it gets the focus: that one gets the text. */
+    @Test public void aFieldThatOnlyOpensAnotherPassesTheTextOn() throws Exception {
         a = new A11y(Focused.class);
         PhoneAccessibilityService.instance = a.service;
         rpc = new RpcDispatcher(a.service);
-        for (String what : new String[] {"page", "app", "focused before"}) {
+        for (String what : new String[] {"page", "page, late", "page, search", "page, send", "page, filled", "page, password", "next page", "app",
+                "focused before"}) {
             boolean web = !what.equals("app"), before = what.equals("focused before");
             Node stand = field(MAIL, 0, 60, 320, 100, ""), real = field(MAIL, 0, 0, 320, 50, "");
+            List<String> entered = new ArrayList<>();
             for (Node n : new Node[] {stand, real}) {
                 if (web) n.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "searchBox");
                 n.info.setFocused(false);
             }
+            Runnable show = () -> {
+                Node page = Node.of(MAIL, web ? "android.webkit.WebView" : "android.widget.FrameLayout", 0, 0, 320, 470);
+                if (web) page.info.getExtras().putString("AccessibilityNodeInfo.chromeRole", "rootWebArea");
+                a.clear().app("Portal", page.add(real, stand));
+            };
             shadowOf(stand.info).setOnPerformActionListener((action, args) -> {
                 if (action == AccessibilityNodeInfo.ACTION_SET_TEXT || before) return false;
                 stand.info.setFocused(false);
-                real.focus();
+                if (what.equals("next page")) show.run();
+                if (what.endsWith("late")) after(1000, real::focus);
+                else real.focus();
+                boolean send = what.endsWith("send");
+                if (send || what.endsWith("search")) {
+                    keyboardOf(MAIL, android.text.InputType.TYPE_CLASS_TEXT, send ? EditorInfo.IME_ACTION_SEND : EditorInfo.IME_ACTION_SEARCH);
+                }
+                return true;
+            });
+            real.info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER);
+            shadowOf(real.info).setOnPerformActionListener((action, args) -> {
+                if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
+                    real.text(args.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE).toString());
+                } else entered.add("" + action);
                 return true;
             });
             stand.id("stand");
+            real.id("real");
+            if (what.endsWith("filled")) real.text("old");
+            if (what.endsWith("password")) real.info.setPassword(true);
             if (before) real.focus();
             Focused.fields.clear();
             java.util.Collections.addAll(Focused.fields, stand, real);
-            Node page = Node.of(MAIL, web ? "android.webkit.WebView" : "android.widget.FrameLayout", 0, 0, 320, 470);
-            a.clear().app("Portal", page.add(real, stand));
-            JSONObject r = dispatch("type", "{\"target\":{\"res_id\":\"stand\"},\"text\":\"x\"}");
+            show.run();
+            JSONObject r = dispatch("type", "{\"target\":{\"res_id\":\"stand\"},\"text\":\"x\",\"submit\":true}");
+            for (Thread t : later) t.join(5000);
+            later.clear();
+            // Nobody named the real field: only a search goes out there.
+            assertEquals(what + r, what.endsWith("search") ? 1 : 0, entered.size());
+            if (what.startsWith("page") && !what.endsWith("filled") && !what.endsWith("password")) {
+                assertEquals(what + r, "x", String.valueOf(real.info.getText()));
+                assertEquals(what + r, "real", r.getJSONObject("field").getString("res_id"));
+                assertTrue(what + r, r.getBoolean("value_matches"));
+                assertEquals(what + r, what.endsWith("search"), r.getBoolean("submit_sent"));
+                if (!what.endsWith("search")) assertEquals(what + r, "no_ime_action", r.getString("submit_reason"));
+                continue;
+            }
+            assertEquals(what, what.endsWith("filled") ? "old" : "", String.valueOf(real.info.getText()));
             assertEquals(r.toString(), "set_text_failed", r.optString("error_code"));
-            assertEquals(what + r, what.equals("page"), r.getString("hint").contains("without a target"));
+            assertEquals(what + r, what.endsWith("filled"), r.getString("hint").contains("without a target"));
         }
     }
 
@@ -399,6 +434,7 @@ public class TypeTextTest {
     /**
      * The search field of Wikipedia's first page takes the text, and then another one stands in its place, over the page. A
      * form or the boxes of a code go on to their next field by themselves as well, and a chat has a new one for each message.
+     * That takes a while, and the first field can go between the text and the Enter, which it then refuses, or forgets.
      */
     @org.robolectric.annotation.Config(shadows = InPage.class)
     @Test public void aFieldThatThePagePutsInItsPlaceIsSubmitted() throws Exception {
@@ -407,16 +443,29 @@ public class TypeTextTest {
         rpc = new RpcDispatcher(a.service);
         for (String what : new String[] {"gone, with the text", "stays, with the text", "gone, with the text a second later", "gone, empty", "cleared, empty",
                 "gone", "stays, empty, no submit", "stays, empty, code", "stays, same code", "submit, gone, empty", "submit, stays, empty",
-                "submit, gone, with the text", "submit fails, gone, empty"}) {
+                "submit, gone, with the text", "submit fails, gone, empty", "gone, later another with the text", "submit fails, gone, later another with the text",
+                "submit fails, gone, with the text a second later", "submit fails, stays, with the text", "submit fails",
+                "search, stays, with the text a second later", "search, stays, later another with the text", "search, stays",
+                "search, stays, chat with the text"}) {
             Node stand = field(MAIL, 0, 60, 320, 100, ""), real = field(MAIL, 0, 0, 320, 50, "");
             List<String> entered = new ArrayList<>();
-            boolean late = what.startsWith("submit"), other = !what.equals("gone"), code = what.endsWith("code"), submit = !what.endsWith("no submit");
+            boolean search = what.startsWith("search"), late = what.startsWith("submit") || search;
+            boolean other = !what.equals("gone") && !what.equals("submit fails") && !what.equals("search, stays"), code = what.endsWith("code"), submit = !what.endsWith("no submit");
             String text = code ? "7" : "Galaxy";
             Runnable open = () -> {
+                if (what.equals("submit fails")) return;
                 stand.info.setFocused(false);
                 if (what.contains("gone")) InPage.gone = stand.info;
                 if (what.startsWith("cleared")) stand.text("");
+                if (what.contains("later another")) {
+                    after(1200, () -> {
+                        real.text(text);
+                        real.focus();
+                    });
+                    return;
+                }
                 if (other) real.focus();
+                if (what.contains("chat")) keyboardOf(MAIL, android.text.InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_SEND);
                 if (what.endsWith("with the text") || what.endsWith("same code")) real.text(text);
                 if (what.endsWith("a second later")) after(1000, () -> real.text(text));
             };
@@ -425,14 +474,17 @@ public class TypeTextTest {
                 n.info.setFocused(false);
                 n.info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER);
                 shadowOf(n.info).setOnPerformActionListener((action, args) -> {
-                    if (action == AccessibilityNodeInfo.ACTION_FOCUS) n.focus();
+                    if (action == AccessibilityNodeInfo.ACTION_FOCUS) {
+                        n.focus();
+                        if (search) keyboardOf(MAIL, android.text.InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_SEARCH);
+                    }
                     if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
                         n.text(args.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE).toString());
                         if (!late) open.run();
                     }
                     if (action == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId()) {
-                        if (late) open.run();
-                        if (what.startsWith("submit fails")) return false;
+                        if (late && n == stand) open.run();
+                        if (what.startsWith("submit fails") && n == stand) return false;
                         entered.add(n == stand ? "stand" : "real");
                     }
                     return true;
@@ -453,9 +505,9 @@ public class TypeTextTest {
             for (Thread t : later) t.join(5000);
             later.clear();
             assertEquals(what + r, "sent", r.optString("outcome"));
-            boolean along = !late && what.contains("with the text"), fails = what.startsWith("submit fails");
+            boolean fails = what.startsWith("submit fails"), along = (!late || fails || search && !what.contains("chat")) && what.contains("with the text");
             boolean stays = what.startsWith("stays, empty") || code;
-            assertEquals(what + r, along ? "[real]" : late && !fails || stays && submit ? "[stand]" : "[]", entered.toString());
+            assertEquals(what + r, along ? search ? "[stand, real]" : "[real]" : late && !fails || stays && submit ? "[stand]" : "[]", entered.toString());
             if (submit) assertEquals(what + r, !entered.isEmpty(), r.getBoolean("submit_sent"));
             String hint = r.optString("hint");
             if (along) {
@@ -466,9 +518,11 @@ public class TypeTextTest {
                 assertFalse(what + r, r.has("field"));
                 // Nothing went out, so that the text belongs there.
                 assertEquals(what + r, what.endsWith("empty") && (!late || fails) && !stays, hint.contains("If it is empty, type there"));
-                assertEquals(what + r, !other, hint.contains("while the text went in"));
-                assertEquals(what + r, what.equals("submit, gone, with the text"), hint.contains("has the cursor and your text now"));
-                if (what.equals("submit, stays, empty")) assertTrue(what + r, hint.contains("do not type it again"));
+                assertEquals(what + r, what.equals("gone"), hint.contains("while the text went in"));
+                assertEquals(what + r, what.equals("submit, gone, with the text") || what.contains("chat"), hint.contains("has the cursor and your text now"));
+                if (fails) assertEquals(what + r, "ime_action_failed", r.getString("submit_reason"));
+                if (what.equals("submit fails")) assertTrue(what + " took " + took, took < 1500);
+                if (what.equals("submit, stays, empty") || what.equals("search, stays")) assertTrue(what + r, hint.contains("do not type it again"));
                 if (what.equals("submit, gone, empty")) assertEquals(what + r, "", hint);
                 if (!submit) assertTrue(what + " took " + took, took < 1500);
             }
