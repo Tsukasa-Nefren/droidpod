@@ -396,9 +396,9 @@ public class KeyboardInsertTest {
 
     /** Some editors keep only the first line. What the key for a new line does then nobody knows: a chat can send what is there. */
     @Test public void aLineBreakThatDoesSomethingElseEndsIt() throws Exception {
-        for (String what : new String[] {"sends", "sends late", "does nothing", "blank first line", "one line only"}) {
+        for (String what : new String[] {"sends", "sends late", "does nothing", "one line only"}) {
             for (String how : new String[] {"", ",\"at_cursor\":true", ",\"append\":true"}) {
-                boolean blank = what.startsWith("blank"), one = what.startsWith("one");
+                boolean one = what.startsWith("one");
                 kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
                 web(how.contains("append") ? "Dear Anna, " : "", true);
                 if (one) {
@@ -429,17 +429,48 @@ public class KeyboardInsertTest {
                 editor.onRead = () -> {
                     if (reads[0] > 0 && ++reads[0] == 4) send.run();
                 };
-                JSONObject r = type("{\"text\":\"" + (blank ? "\\nsee you" : "Hi\\nsee you\\nbye") + "\"" + how + "}");
+                JSONObject r = type("{\"text\":\"" + "Hi\\nsee you\\nbye\"" + how + "}");
                 String told = what + how + r + editor.steps + messages;
                 assertTrue(told, messages.size() <= 1);
                 assertFalse(told, editor.steps.contains("bye"));
-                if (blank || one) {
+                if (one) {
                     assertFalse(told, editor.steps.contains("" + KeyEvent.KEYCODE_ENTER));
                     assertFalse(told, Boolean.TRUE.equals(r.opt("value_matches")));
                 } else {
                     assertEquals(told, "unknown", r.getString("outcome"));
                     assertTrue(told, r.getString("error").startsWith("Only a part of the text was typed"));
                 }
+            }
+        }
+    }
+
+    /** "\nPS" behind a text: nothing of it is in Lexical, which drops all from the first line break on, or it is only late. */
+    @Test public void aTextThatBeginsWithALineBreakGoesInOnce() throws Exception {
+        for (String what : new String[] {"dropped", "late"}) {
+            for (String how : new String[] {"append", "at_cursor"}) {
+                kind = InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+                web("Dear Anna", true);
+                editor.start = editor.end = editor.text.length();
+                Node box = field;
+                int[] reads = {0};
+                editor.onStep = () -> {
+                    if (editor.steps.get(editor.steps.size() - 1).startsWith("\n")) {
+                        editor.text = "Dear Anna";
+                        reads[0] = 1;
+                    }
+                    editor.start = editor.end = editor.text.length();
+                    box.text(editor.text);
+                };
+                editor.onRead = () -> {
+                    if (!what.equals("late") || reads[0] == 0 || ++reads[0] != 5) return;
+                    editor.text += "\nsee you\nBen";
+                    editor.start = editor.end = editor.text.length();
+                    box.text(editor.text);
+                };
+                JSONObject r = type("{\"text\":\"\\nsee you\\nBen\",\"" + how + "\":true}");
+                assertEquals(what + how + r + editor.steps, "Dear Anna\nsee you\nBen", editor.text);
+                assertTrue(what + how + r, r.getBoolean("value_matches"));
+                assertEquals(what + how + editor.steps, what.equals("dropped"), editor.steps.contains("" + KeyEvent.KEYCODE_ENTER));
             }
         }
     }

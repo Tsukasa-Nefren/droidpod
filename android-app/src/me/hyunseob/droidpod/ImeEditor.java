@@ -407,10 +407,12 @@ final class ImeEditor {
      */
     private void typeRest(Spot s, String text, Check check) throws BridgeException {
         String first = text.substring(0, text.indexOf('\n')), rest = text.substring(first.length());
-        // An input has only one line, and a blank first line looks the same whether it arrived or not.
-        if (!web || !multiline || EditorText.blank(first) || EditorText.blank(rest)) return;
+        // An input has only one line.
+        if (!web || !multiline || EditorText.blank(rest)) return;
+        // A blank first line looks the same whether it arrived or not: the text can also be on its way.
+        int most = EditorText.blank(first) ? 6 : 2;
         try {
-            for (int looks = 0; looks < 2; looks++) {
+            for (int looks = 0; looks < most; looks++) {
                 SystemClock.sleep(SETTLE_MS);
                 Spot n = look(LOOK_LIMIT);
                 if (!n.whole || !n.selected.isEmpty() || !EditorText.same(n.before, s.before + first) || !EditorText.same(n.after, s.after)) return;
